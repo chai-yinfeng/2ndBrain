@@ -170,9 +170,12 @@ p { margin: 8px 0 14px; }
 .collection-filters + .toolbar { margin-top: 10px; }
 .knowledge-list .list-row {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   align-items: start;
+}
+.knowledge-list .list-row:has(> input[type="checkbox"]) {
+  grid-template-columns: 18px minmax(0, 1fr) auto;
 }
 .knowledge-list .list-row > input { margin-top: 5px; }
 .trashed { color: var(--muted); text-decoration: line-through; }
