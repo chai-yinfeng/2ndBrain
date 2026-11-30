@@ -218,11 +218,22 @@ class IngestSummary:
     items: list[dict] = field(default_factory=list)
 
 
+def wiki_destination(settings, fs):
+    if settings.get("wiki_backend") != "chatgpt":
+        return config.llm_backend(settings), fs, ""
+    from secondbrain.llm.chatgpt_auth import Accounts
+
+    account, model = Accounts().selection()
+    llm = fs.llm.model_copy(update={"models": {"cheap": model, "strong": model}})
+    return "chatgpt", fs.model_copy(update={"llm": llm, "pricing": {}}), account
+
+
 def ingest_items(
     ids: list[int], echo: Echo, *, force: bool = False, include_notes: bool = False,
     require_read: bool = False, expected_backend: str | None = None,
     expected_models: dict[str, str] | None = None,
     publish: bool = False,
+    expected_account: str | None = None,
 ) -> IngestSummary:
     """逐项复用已有模型流程与缓存，共享单次运行费用上限。"""
     from secondbrain.wiki.ingest import ingest_item, material_input_hash, promote_material
@@ -231,10 +242,16 @@ def ingest_items(
     summary = IngestSummary()
     config.load_env()
     settings, fs, _ = _settings()
-    if expected_backend is not None and expected_backend != config.llm_backend(settings):
+    destination, fs, account_id = (
+        wiki_destination(settings, fs) if expected_backend is not None
+        else (config.llm_backend(settings), fs, "")
+    )
+    if expected_backend is not None and expected_backend != destination:
         raise OpsError("模型后端已变更，请重新预览并确认")
     if expected_models is not None and expected_models != dict(fs.llm.models):
         raise OpsError("模型已变更，请重新预览并确认")
+    if expected_account is not None and expected_account != account_id:
+        raise OpsError("ChatGPT 账号已变更，请重新预览并确认")
     wiki = open_wiki(config.wiki_dir(), config.raw_dir())
     if not ids:
         summary.pages = len(wiki.pages)
@@ -318,8 +335,13 @@ def ingest_items(
                 conn.commit()
             if backend is None:
                 try:
-                    _, backend = _backend(settings, fs)
-                except OpsError as exc:
+                    if destination == "chatgpt":
+                        from secondbrain.llm.chatgpt import ChatGPTBackend
+
+                        backend = ChatGPTBackend(fs.llm, account_id, fs.llm.models["strong"])
+                    else:
+                        _, backend = _backend(settings, fs)
+                except (OpsError, LLMError) as exc:
                     fail(item, str(exc))
                     stop = "后端不可用，未尝试"
                     continue

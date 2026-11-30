@@ -322,6 +322,8 @@ Wiki 概念页 frontmatter（M6）：`mastery`、`last_reviewed`、`interval_day
 
 ## LLM 后端
 
+本机 Web 可以在设置中为材料整理选择 ChatGPT 套餐后端，通过官方 Sign in with ChatGPT 保持独立的账号连接。选择与确认绑定账号、模型及后端。CLI、自动运行和知识同步使用原模型配置。接入与存储边界见 ADR 0032。
+
 统一接口（M2）：`complete_json(messages, schema, tier="cheap"|"strong") -> (obj, usage)`，以及 `ping()`（M10，测试连接）。默认 DeepSeek（OpenAI 兼容），`fake` 后端用于离线测试。模型名、价格、预算与配额都写在 settings 中（`config/settings.yaml` 深合并覆盖在 example 之上，M10），便于更换。见 ADR 0002。
 
 - 模型分工：cheap 用于 L1 粗筛与长内容分块提要（L2_MAP）；strong 用于 L2 精读、按需精读、wiki ingest、profile 修改提案。两级机制保留，默认两级都用 `deepseek-flash`（ADR 0014）；在 `llm.models.strong` 中可改回 `deepseek-v4-pro`。

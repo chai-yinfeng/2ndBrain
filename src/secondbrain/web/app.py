@@ -35,6 +35,7 @@ from pydantic import ValidationError
 from secondbrain import __version__, config, db, ops, schedule, sources_file
 from secondbrain.extract.transcript import key_point_link
 from secondbrain.llm.base import LLMError, Usage, make_backend
+from secondbrain.llm.chatgpt_auth import Accounts, Login
 from secondbrain.llm.usage import full_price, is_peak, record_call, summarize
 from secondbrain.models import FetchSettings, FilterSettings, SourceConfig
 from secondbrain.net import FetchError, HttpClient
@@ -527,6 +528,7 @@ def request_problem(
 def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     app = FastAPI(title="Second Brain", docs_url=None, redoc_url=None, openapi_url=None)
     allowed = LOCAL_HOSTS | {_hostname(h) for h in extra_hosts}
+    chatgpt_login = Login()
 
     @app.exception_handler(db.MaterialMergedError)
     async def merged_material(request: Request, exc: db.MaterialMergedError):
@@ -909,10 +911,10 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             return reading_problem(request, item_id, exc, notes, discussion_url)
         return RedirectResponse(f"/item/{item_id}?notes_saved=1#notes", status_code=303)
 
-    def ingest_destination() -> tuple[str, FilterSettings]:
+    def ingest_destination() -> tuple[str, FilterSettings, str]:
         config.load_env()
         settings, fs, _ = ops._settings()
-        return config.llm_backend(settings), fs
+        return ops.wiki_destination(settings, fs)
 
     async def confirm_ingest(request: Request, item_id: int | None = None):
         form = await request.form()
@@ -921,13 +923,16 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         page_url = f"/item/{item_id}" if item_id is not None else "/wiki"
         destination = page_url + "#wiki-organize"
         single = item_id is not None
-        backend, fs = ingest_destination()
+        backend, fs, account = ingest_destination()
+        if backend == "chatgpt" and not chatgpt_local(request):
+            raise HTTPException(403, "ChatGPT 套餐整理仅在本机服务中使用")
         if form.get("confirm") == "yes":
             token = str(form.get("token") or "")
             preview = ingest_previews.get(token)
             if not preview or preview["kind"] != kind:
                 raise HTTPException(409, "确认已过期，请返回重新预览")
-            if preview["backend"] != backend or preview["models"] != dict(fs.llm.models):
+            if (preview["backend"] != backend or preview["models"] != dict(fs.llm.models)
+                    or preview["account"] != account):
                 raise HTTPException(409, "模型后端或模型已变更，请重新预览并确认")
             if ops.is_running():
                 raise HTTPException(409, "有其他运行或整理任务，请完成后再确认")
@@ -940,6 +945,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                         include_notes=preview["include_notes"], publish=single,
                         force=preview["force"], expected_backend=backend,
                         expected_models=preview["models"],
+                        expected_account=preview["account"],
                     )
                 return result.__dict__
 
@@ -973,6 +979,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         token = uuid.uuid4().hex
         preview = {
             "kind": kind, "ids": ids, "backend": backend, "models": dict(fs.llm.models),
+            "account": account,
             "include_notes": form.get("include_notes") == "1", "force": form.get("force") == "1",
         }
         if len(ingest_previews) >= 64:
@@ -1010,8 +1017,11 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         )
 
     def capture_authorization() -> dict:
-        backend, fs = ingest_destination()
-        return {"backend": backend, "models": dict(fs.llm.models), "max_cost": fs.run.max_cost_usd}
+        backend, fs, account = ingest_destination()
+        auth = {"backend": backend, "models": dict(fs.llm.models), "max_cost": fs.run.max_cost_usd}
+        if account:
+            auth["account"] = account
+        return auth
 
     def capture_form(
         request: Request, mode: str, *, error: str = "", values=None,
@@ -1044,6 +1054,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             **auth, "mode": mode, "token": token, "error": error,
             "values": values if values is not None else request.query_params,
             "state": state, "recent": recent,
+            "organize_available": auth["backend"] != "chatgpt" or chatgpt_local(request),
         }, status_code=422 if error else 200)
 
     @app.get("/quick-capture", response_class=HTMLResponse)
@@ -1087,6 +1098,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 summary = ops.ingest_items(
                     [item_id], task.log, require_read=state == "read", include_notes=False,
                     expected_backend=auth["backend"], expected_models=auth["models"],
+                    expected_account=auth.get("account"),
                     publish=bool(result.get("simple_capture")),
                 )
         except Exception:
@@ -1110,6 +1122,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             mode, auth = preview["mode"], preview["auth"]
             simple, state = preview["simple"], preview["state"]
             organize = confirmation == "yes"
+            if organize and auth["backend"] == "chatgpt" and not chatgpt_local(request):
+                raise HTTPException(403, "ChatGPT 套餐整理仅在本机服务中使用")
             if simple and state == "later" and organize:
                 raise HTTPException(409, "加入待读只保存材料，请从添加页或材料详情确认整理")
             shared = str(form.get("url") or "").strip()
@@ -1213,6 +1227,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         if (not auth or not search_id or not candidate_id
                 or not any(c["id"] == candidate_id for c in prior.result.get("candidates", []))):
             raise HTTPException(409, "候选不属于该已授权快捷任务")
+        if auth["backend"] == "chatgpt" and not chatgpt_local(request):
+            raise HTTPException(403, "ChatGPT 套餐整理仅在本机服务中使用")
         kind = f"paper-quick-choice-{task_id}"
         simple = bool(prior.result.get("simple_capture"))
         state = prior.result.get("capture_state", "read")
@@ -1849,10 +1865,66 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "sources_error": sources_error,
                 "sched": schedule.status(),
                 "setting": _setting_context(),
+                "chatgpt_available": chatgpt_local(request),
+                "chatgpt_profiles": Accounts().profiles() if chatgpt_local(request) else [],
+                "chatgpt_selected": config.load_settings().get("wiki_backend") == "chatgpt",
+                "chatgpt_status": request.query_params.get("chatgpt", ""),
                 "sched_checks": _schedule_checks(fs, schedule.DEFAULT_TIME),
                 "default_time": schedule.DEFAULT_TIME,
             },
         )
+
+    def chatgpt_local(request: Request) -> bool:
+        return (
+            not any(_hostname(host) not in LOCAL_HOSTS for host in extra_hosts)
+            and request.url.hostname in LOCAL_HOSTS
+            and request.client is not None and request.client.host in LOCAL_HOSTS
+        )
+
+    @app.post("/ops/chatgpt/{action}")
+    def chatgpt_settings(
+        request: Request, action: str, account: str = Form(""), model: str = Form(""),
+    ):
+        if not chatgpt_local(request):
+            raise HTTPException(403, "ChatGPT 套餐连接仅在本机服务中使用")
+        accounts = Accounts()
+        target = "/ops#chatgpt"
+        try:
+            if action == "connect":
+                auth_url = chatgpt_login.begin(accounts, account, request.url.port or 80)
+                return RedirectResponse(auth_url, status_code=303, headers={
+                    "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
+                })
+            with ops.run_lock():
+                if action == "select":
+                    accounts.select(account)
+                elif action == "models":
+                    accounts.refresh_models()
+                elif action == "disconnect":
+                    status = "disconnected" if accounts.disconnect(account) else "local_disconnect"
+                    target = f"/ops?chatgpt={status}#chatgpt"
+                elif action in {"use", "default"}:
+                    settings = config.user_settings()
+                    if action == "use":
+                        accounts.select_model(model)
+                        settings["wiki_backend"] = "chatgpt"
+                    else:
+                        settings.pop("wiki_backend", None)
+                    config.save_user_settings(settings)
+                elif action == "ping":
+                    from secondbrain.llm.chatgpt import ChatGPTBackend
+
+                    account_id, model_id = accounts.selection()
+                    ChatGPTBackend(_settings().llm, account_id, model_id).ping()
+                    target = "/ops?chatgpt=ping_ok#chatgpt"
+                else:
+                    raise HTTPException(404, "未知 ChatGPT 设置操作")
+        except (LLMError, OSError, ops.RunLocked) as exc:
+            message = str(exc) if isinstance(exc, LLMError) else "暂时无法完成操作，请稍后重试"
+            return templates.TemplateResponse(request, "chatgpt_error.html", {
+                "message": message,
+            }, status_code=409)
+        return RedirectResponse(target, status_code=303)
 
     @app.post("/ops/schedule/install", response_class=HTMLResponse)
     def ops_schedule_install(request: Request, at: str = Form(...)) -> HTMLResponse:
@@ -2488,7 +2560,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             raise HTTPException(400, str(exc)) from exc
         return templates.TemplateResponse(request, "wiki_sync.html", {
             "plan": plan, "task": tasks.get("wiki-sync"), "hints": CostHints(_settings()),
-            "backend": ingest_destination()[0],
+            "backend": _setting_context()["backend"],
         })
 
     @app.post("/wiki/sync", response_class=HTMLResponse)

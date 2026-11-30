@@ -1,0 +1,49 @@
+<section class="panel form-panel" id="chatgpt">
+  <h2>ChatGPT 套餐</h2>
+  {% if not chatgpt_available %}
+  <p>请在这台电脑上通过本机地址打开 Second Brain，再连接 ChatGPT。</p>
+  {% else %}
+  {% set labels = {'connected':'已连接。选择账号和模型后即可用于知识整理。', 'cancelled':'已取消登录或授权。',
+    'failed':'连接未完成，请重新登录并允许使用 ChatGPT 套餐。', 'disconnected':'已断开连接。',
+    'local_disconnect':'本机凭据已清除。远程撤销未确认，可在 ChatGPT 设置中断开应用。',
+    'ping_ok':'ChatGPT 套餐连接测试成功。'} %}
+  {% if chatgpt_status in labels %}<p class="meta" role="status">{{ labels[chatgpt_status] }}</p>{% endif %}
+  <p>知识整理当前使用 <strong>{{ 'ChatGPT 套餐' if chatgpt_selected else setting.backend }}</strong>。
+    <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">查看 ChatGPT 用量</a></p>
+  <form method="post" action="/ops/chatgpt/connect">
+    <button class="fb" type="submit">Continue with ChatGPT</button>
+  </form>
+  {% for profile in chatgpt_profiles %}
+  <div class="capture-entry">
+    <h3>{{ profile.email or 'ChatGPT 账号' }} <small class="meta">{{ profile.id[-6:] }}</small></h3>
+    <div class="toolbar">
+      {% if profile.active %}<span class="meta">当前账号</span>
+      {% elif profile.connected %}<form method="post" action="/ops/chatgpt/select">
+        <input type="hidden" name="account" value="{{ profile.id }}"><button class="fb" type="submit">选择账号</button>
+      </form>{% endif %}
+      <form method="post" action="/ops/chatgpt/connect">
+        <input type="hidden" name="account" value="{{ profile.id }}"><button class="fb" type="submit">重新连接</button>
+      </form>
+      {% if profile.connected %}<form method="post" action="/ops/chatgpt/disconnect">
+        <input type="hidden" name="account" value="{{ profile.id }}"><button class="fb" type="submit">断开</button>
+      </form>{% endif %}
+    </div>
+    {% if profile.active and profile.connected %}
+    <div class="toolbar">
+      <form method="post" action="/ops/chatgpt/models"><button class="fb" type="submit">刷新可用模型</button></form>
+      {% if profile.models %}<form method="post" action="/ops/chatgpt/use" class="toolbar">
+        <label for="chatgpt-model">整理模型</label>
+        <select name="model" id="chatgpt-model" required>
+          {% for model in profile.models %}<option value="{{ model.id }}"{% if model.id == profile.model %} selected{% endif %}>{{ model.label }}</option>{% endfor %}
+        </select>
+        <button class="fb primary" type="submit">用于知识整理</button>
+      </form>{% endif %}
+      {% if profile.model %}<form method="post" action="/ops/chatgpt/ping"><button class="fb" type="submit">测试套餐连接</button></form>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if chatgpt_selected %}<form method="post" action="/ops/chatgpt/default"><button class="fb" type="submit">恢复使用 {{ setting.backend }}</button></form>{% endif %}
+  <p class="help">登录后还需允许使用套餐。知识整理会按当前选择消耗 ChatGPT 额度，额度不足时任务停止并保留材料。</p>
+  {% endif %}
+</section>

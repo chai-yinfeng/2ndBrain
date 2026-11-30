@@ -72,6 +72,7 @@ def _excluded(name: str) -> bool:
     return (
         name in {"backups", ".backups", "migration-backups", ".git", "secrets", "credentials"}
         or name == ".env"
+        or name == ".secondbrain-chatgpt"
         or name.startswith(".env.")
         or name.startswith(("credentials.", "secrets.", "id_rsa", "id_ed25519"))
         or name.endswith((".pem", ".key", ".p12", ".pfx", ".keystore"))

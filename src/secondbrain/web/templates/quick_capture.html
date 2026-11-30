@@ -32,9 +32,9 @@
       <p>所选后端：<strong>{{ backend }}</strong>{% if backend == 'fake' %}（本地模拟，不对外发送）{% else %} · 整理 {{ models.strong }}，长文分段 {{ models.cheap }}{% endif %}。</p>
       <p>先保存材料、登记已读。有全文或部分正文且未命中缓存时，才向此后端提供存下的正文、标题、来源元数据、知识目录、相关页面摘录及关系。仅有摘要或无正文时不调用 AI；正文片段不等于全文。</p>
       <p>不发送独立个人笔记、可识别的笔记区或人工关系说明；不发送或打开另存的讨论引用。正文和已有知识内容仍可能含有写入其中的个人信息。</p>
-      <p class="meta">本次整理费用上限 ${{ max_cost }}，相同输入可复用缓存。</p>
+      <p class="meta">{% if backend == 'chatgpt' %}整理消耗连接账号的 ChatGPT 套餐额度。{% else %}本次整理费用上限 ${{ max_cost }}。{% endif %}相同输入可复用缓存。</p>
     </div>
-    <div class="toolbar"><button class="fb primary" type="submit" name="confirm" value="yes">保存、登记已读并授权 AI 整理</button></div>
+    <div class="toolbar">{% if organize_available %}<button class="fb primary" type="submit" name="confirm" value="yes">保存、登记已读并授权 AI 整理</button>{% else %}<a class="fb" href="/add?state=read">仅登记已读</a>{% endif %}</div>
   </form>
 </section>
 {% endblock %}

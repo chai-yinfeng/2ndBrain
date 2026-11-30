@@ -27,6 +27,10 @@ uv run pytest -q
 
 Web 的日常入口是「添加、回顾、知识库」。在首页贴链接或正文、拖入 PDF，或按论文名查找。保存并整理会先留存材料，再更新知识库。仅保存不调用模型。回顾有已读和待读两页，按日期可查看材料、已有摘要、最近一次整理的改动与当日图谱。批量导入、信源、任务历史和同步入口在「设置与管理」。
 
+本机 Web 的「设置与管理 → ChatGPT 套餐」可接入 OpenAI 官方 Sign in with ChatGPT。点击 Continue with ChatGPT，在浏览器授权使用套餐，然后选择账号、刷新模型并明确选定「用于知识整理」。选择仅用于 Web 的材料整理和批量材料整理；CLI、定时运行、知识同步及旧分析仍使用原配置。额度耗尽、权限不足或会话失效会报错并保留材料，可在同一处重新连接或选回默认后端。使用套餐的请求会发送当前材料和授权范围内的知识内容，套餐用量在 ChatGPT 设置中查询。官方预览接口要求流式调用，DeepSeek 的美元预算不适用于套餐后端。
+
+套餐凭据保存在与运行时 env 文件同目录的 `.secondbrain-chatgpt/`，由本机服务管理，不随工作区备份。恢复到新目录后重新登录。远程部署的接入资格见 [OpenAI 官方说明](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt)。
+
 ```bash
 uv run sb serve                                      # 本地 Web：http://127.0.0.1:8000/
 uv run sb sources follow https://example.com/         # 只识别主页并预览，不保存
