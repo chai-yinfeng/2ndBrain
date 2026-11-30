@@ -70,7 +70,9 @@ def test_home_supports_materials_and_network_without_digest(network):
     with TestClient(create_app()) as client:
         response = client.get("/")
         assert response.status_code == 200
-        assert 'href="/add"' in response.text and 'href="/wiki/graph"' in response.text
+        assert 'action="/quick-capture"' in response.text
+        assert 'href="/wiki"' in response.text
+        assert 'href="/wiki/graph"' in client.get("/wiki").text
 
 
 def test_generated_notes_migrate_without_colliding_with_material_filename(tmp_path, monkeypatch):

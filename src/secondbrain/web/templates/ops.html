@@ -109,7 +109,8 @@
   <div class="compact-list">
     <div class="list-row"><div class="row-main"><h3><a href="/sources">信源配置</a></h3><p class="meta">手动关注、停用与删除信源；trust 手动设置。反馈影响 AI 判断，不调整信源（ADR 0018）。</p></div></div>
     <div class="list-row"><div class="row-main"><h3><a href="/profile">学习偏好与画像</a></h3><p class="meta">根据近期反馈生成修改提案（strong 模型，约几美分），确认后才写入并自动备份。</p></div></div>
-    <div class="list-row"><div class="row-main"><h3>材料与推荐记录</h3><p class="meta"><a href="/materials">材料存档</a> · <a href="/recommendations">旧推荐结果</a> · <a href="/history">推荐历史</a></p></div></div>
+    <div class="list-row"><div class="row-main"><h3>材料与知识库</h3><p class="meta"><a href="/materials">材料存档</a> · <a href="/add">批量或高级导入</a> · <a href="/wiki?manage=1">管理知识页</a> · <a href="/wiki/sync">同步知识库</a></p></div></div>
+    <div class="list-row"><div class="row-main"><h3>运行与推荐记录</h3><p class="meta"><a href="/task-history">任务记录</a> · <a href="/recommendations">推荐结果</a> · <a href="/history">推荐历史</a></p></div></div>
   </div>
   {% if sources_error %}<p class="refresh" role="alert">{{ sources_error }}</p>{% endif %}
 </section>

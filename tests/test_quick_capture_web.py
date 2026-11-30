@@ -73,7 +73,7 @@ def detail(item_id):
 def test_shared_url_has_explicit_context_and_repeat_uses_cache(offline):
     app = create_app()
     with TestClient(app) as client:
-        assert 'href="/quick-capture">我读完了' in client.get("/").text
+        assert 'href="/?state=read">记录已读' in client.get("/wiki/reading-review").text
         page = client.get("/quick-capture")
         assert "fake" in page.text and "不发送独立个人笔记" in page.text
         invalid = submit(client, url=f"{URL} 和 {BLOCKED}")

@@ -148,7 +148,8 @@ def test_later_page_and_home_link(digest_env, conn):
     client = TestClient(create_app())
     item = conn.execute("SELECT item_id FROM digests LIMIT 1").fetchone()[0]
     home = client.get("/").text
-    assert 'href="/later"' in home
+    assert 'href="/wiki/reading-review"' in home
+    assert 'href="/later"' in client.get("/wiki/reading-review").text
     assert db.reading_list_items(conn) == []
     client.post(f"/reading/{item}/add")
     page = client.get("/later").text

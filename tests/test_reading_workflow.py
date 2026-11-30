@@ -411,6 +411,7 @@ def test_copied_v11_migration_only_queues_latest_later_and_preserves_records(wor
         "source_analyses", "source_catalog_hidden", "reading_list",
     ):
         conn.execute(f"DROP TABLE {table}")
+    conn.execute("ALTER TABLE wiki_ingests DROP COLUMN changes_json")
     conn.execute("PRAGMA user_version = 11")
     conn.executemany(
         "INSERT INTO feedback(item_id,kind,note,ts) VALUES(?,?,?,?)",

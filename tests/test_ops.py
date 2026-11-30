@@ -204,7 +204,7 @@ def test_registered_pending_materials_compile_in_background(env):
     item = _gained_item(1, "PagedAttention explained")
     _seed_digest(item)
     client = TestClient(create_app())
-    page = client.get("/wiki").text
+    page = client.get("/wiki?manage=1").text
     assert f'href="/item/{item}"' in page and 'name="item_ids"' in page
     preview = client.post("/tasks/wiki_ingest", data={"item_ids": item})
     token = re.search(r'name="token" value="([^"]+)"', preview.text).group(1)
@@ -272,7 +272,7 @@ def test_wiki_lint_button(env):
     wiki = open_wiki(config.wiki_dir(), config.raw_dir())
     wiki.save_page(Page("a", new_meta("A", "concept", datetime.now().date()), "# A\n\n[[ghost]]"))
     client = TestClient(create_app())
-    page = client.get("/wiki").text
+    page = client.get("/wiki?manage=1").text
     assert 'hx-post="/wiki/lint"' in page
     result = client.post("/wiki/lint").text
     assert "断链（指向不存在的页面）" in result and "[[a]] → ghost" in result

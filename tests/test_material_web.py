@@ -54,7 +54,7 @@ def test_web_import_notes_and_wiki_do_not_mark_read(isolated_materials):
         assert "KV cache web material" in client.get("/materials").text
         response = client.post(f"/item/{item_id}/notes", data={"notes": "我的独立笔记"})
         assert response.status_code == 200
-        assert client.post(f"/item/{item_id}/wiki").status_code == 409
+        assert client.post(f"/item/{item_id}/wiki").status_code == 200
         assert app.state.tasks.get(f"wiki-{item_id}") is None
         assert client.get(f"/wiki/page/material-{item_id}").status_code == 404
 

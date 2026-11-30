@@ -6,7 +6,8 @@
   const status = $("graph-status");
   const typeFilters = [...document.querySelectorAll(".f-type")];
   const kinds = {concept: "概念", entity: "实体", paper: "论文", article: "文章与网页", video: "视频", other: "其他资料"};
-  const knowledgeStatus = {recorded: "已登记阅读后的知识", draft: "机器草稿（未登记阅读）",
+  const knowledgeStatus = {recorded: "已登记阅读后的知识", curated: "已编入知识库",
+    draft: "机器草稿（未登记阅读）",
     legacy: "历史知识页（未记录登记状态）"};
   const labelFont = 12, labelGap = 5, labelMaxWidth = 144;
   const markerScale = zoom => Math.max(0.44, Math.min(1, zoom / 0.8));

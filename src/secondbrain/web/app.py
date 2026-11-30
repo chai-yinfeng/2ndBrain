@@ -218,6 +218,15 @@ def _review_material_page(wiki: Wiki, item_id: int):
     return page if page and page.is_visible else None
 
 
+def _visible_changes(wiki: Wiki, changes: dict) -> list[dict]:
+    pages = []
+    for change in changes.get("pages", []):
+        page = wiki.pages.get(change["slug"]) or wiki.find(change["slug"])
+        if page and page.is_visible:
+            pages.append({**change, "slug": page.slug, "title": page.title})
+    return pages
+
+
 def _entry(
     row: sqlite3.Row,
     l1: dict,
@@ -693,22 +702,10 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request) -> HTMLResponse:
-        wiki = _wiki()
-        with _conn() as conn:
-            queue = db.reading_list_items(conn)
-            rows = queue[:8]
-            count = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
-            unread = len(queue)
-            to_ingest = len(pending_items(conn, wiki))
-            later_count = len(queue)
-        return templates.TemplateResponse(
-            request, "home.html",
-            {"rows": rows, "count": count, "unread": unread,
-             "pages": len(build_graph(wiki)["nodes"]),
-             "sources_count": len(config.load_sources()),
-             "to_ingest": to_ingest, "later": later_count, "hints": CostHints(_settings()),
-             "ingest_task": tasks.get("wiki_ingest")},
-        )
+        mode = "paper" if request.query_params.get("paper") == "1" else "url"
+        state = request.query_params.get("state")
+        return capture_form(request, mode, simple=True,
+                            state=state if state in {"read", "later"} else None)
 
     @app.get("/recommendations", response_class=HTMLResponse)
     def recommendations(request: Request) -> HTMLResponse:
@@ -923,6 +920,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         action = f"/item/{item_id}/wiki" if item_id is not None else "/tasks/wiki_ingest"
         page_url = f"/item/{item_id}" if item_id is not None else "/wiki"
         destination = page_url + "#wiki-organize"
+        single = item_id is not None
         backend, fs = ingest_destination()
         if form.get("confirm") == "yes":
             token = str(form.get("token") or "")
@@ -938,14 +936,15 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             def run(task: Task) -> dict:
                 with ops.run_lock():
                     result = ops.ingest_items(
-                        ids, task.log, require_read=True, include_notes=preview["include_notes"],
+                        ids, task.log, require_read=not single,
+                        include_notes=preview["include_notes"], publish=single,
                         force=preview["force"], expected_backend=backend,
                         expected_models=preview["models"],
                     )
                 return result.__dict__
 
             try:
-                tasks.start(kind, "AI 整理已读材料", run)
+                tasks.start(kind, "AI 整理材料", run)
             except TaskRunning as exc:
                 raise HTTPException(409, str(exc)) from exc
             ingest_previews.pop(token, None)
@@ -966,7 +965,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 row = db.item_detail(conn, iid)
                 page = wiki.material_page(iid)
                 if (row is None or db.resolve_material_id(conn, iid) != iid
-                        or row["reading_state"] != "read" or db.is_trashed(conn, iid)
+                        or (not single and row["reading_state"] != "read")
+                        or db.is_trashed(conn, iid)
                         or (page is not None and page.is_trashed)):
                     raise HTTPException(409, "所选材料已变化；请只选择未回收、未归并的已读材料")
                 rows.append(row)
@@ -981,6 +981,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         return templates.TemplateResponse(request, "wiki_ingest_confirm.html", {
             **preview, "rows": rows, "token": token, "action": action, "cancel": destination,
             "hints": CostHints(fs), "max_cost": fs.run.max_cost_usd,
+            "single": single,
         })
 
     @app.post("/item/{item_id}/wiki", response_class=HTMLResponse)
@@ -1012,15 +1013,37 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         backend, fs = ingest_destination()
         return {"backend": backend, "models": dict(fs.llm.models), "max_cost": fs.run.max_cost_usd}
 
-    def capture_form(request: Request, mode: str, *, error: str = "", values=None):
+    def capture_form(
+        request: Request, mode: str, *, error: str = "", values=None,
+        simple: bool = False, state: str | None = "read",
+    ):
         auth = capture_authorization()
         token = uuid.uuid4().hex
         if len(capture_previews) >= 64:
             capture_previews.pop(next(iter(capture_previews)))
-        capture_previews[token] = {"mode": mode, "auth": auth}
-        return templates.TemplateResponse(request, "quick_capture.html", {
+        capture_previews[token] = {"mode": mode, "auth": auth, "simple": simple, "state": state}
+        recent = []
+        if simple:
+            wiki = _wiki()
+            with _conn() as conn:
+                for row in db.recent_ingests(conn, 20):
+                    changes = (
+                        json.loads(row["changes_json"]) if row["changes_json"] else {
+                            "pages": [{"slug": slug} for slug in json.loads(row["pages"])],
+                        }
+                    )
+                    pages = _visible_changes(wiki, changes)
+                    if pages:
+                        recent.append({
+                            "row": row, "pages": pages, "summary": changes.get("summary"),
+                        })
+                    if len(recent) == 5:
+                        break
+        template = "home.html" if simple else "quick_capture.html"
+        return templates.TemplateResponse(request, template, {
             **auth, "mode": mode, "token": token, "error": error,
             "values": values if values is not None else request.query_params,
+            "state": state, "recent": recent,
         }, status_code=422 if error else 200)
 
     @app.get("/quick-capture", response_class=HTMLResponse)
@@ -1034,10 +1057,11 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         task.save()  # AI 失败、进程重启时，仍保留导入结果和原材料。
         if item_id is None:
             return result
-        ops.register_read(item_id)
-        result["capture_read"] = True
+        state = result.get("capture_state", "read")
+        if state == "read":
+            ops.register_read(item_id)
+            result["capture_read"] = True
         task.save()
-
         def completeness() -> str:
             with _conn() as conn:
                 row = db.item_detail(conn, item_id)
@@ -1046,6 +1070,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 return row["content_completeness"]
 
         result["capture_completeness"] = content = completeness()
+        if result.get("capture_organize") is False:
+            return result
         result["capture_ai"] = "pending" if content in {"full", "partial"} else "skipped"
         task.save()
         if result["capture_ai"] == "skipped":
@@ -1059,8 +1085,9 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 if capture_authorization() != auth:
                     raise ops.OpsError("模型后端、模型或费用上限已变更，请在材料详情重新确认")
                 summary = ops.ingest_items(
-                    [item_id], task.log, require_read=True, include_notes=False,
+                    [item_id], task.log, require_read=state == "read", include_notes=False,
                     expected_backend=auth["backend"], expected_models=auth["models"],
+                    publish=bool(result.get("simple_capture")),
                 )
         except Exception:
             result["capture_ai"] = "failed"
@@ -1076,20 +1103,32 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         async with request.form() as form:
             token = str(form.get("token") or "")
             preview = capture_previews.get(token)
-            if form.get("confirm") != "yes" or not preview:
+            confirmation = form.get("confirm")
+            if not preview or (confirmation != "yes" and
+                               not (preview["simple"] and confirmation == "save")):
                 raise HTTPException(409, "请打开「我读完了」并明确授权后再提交")
             mode, auth = preview["mode"], preview["auth"]
+            simple, state = preview["simple"], preview["state"]
+            organize = confirmation == "yes"
+            if simple and state == "later" and organize:
+                raise HTTPException(409, "加入待读只保存材料，请从添加页或材料详情确认整理")
             shared = str(form.get("url") or "").strip()
             query = str(form.get("query") or "").strip()
             title = str(form.get("title") or "").strip() or None
             text = str(form.get("text") or "").strip() or None
+            if simple and mode != "paper":
+                value = str(form.get("entry") or "").strip()
+                if re.fullmatch(r"https?://\S+", value, re.I):
+                    shared, text = value, None
+                else:
+                    shared, text = "", value or None
             upload, pdf = form.get("pdf"), None
             if mode == "url" and upload is not None and not isinstance(upload, str):
                 if upload.filename:
                     pdf = await upload.read(ops.MAX_PDF_UPLOAD + 1)
             if capture_previews.pop(token, None) is not preview:
                 raise HTTPException(409, "确认已使用，请重新打开「我读完了」")
-            if capture_authorization() != auth:
+            if organize and capture_authorization() != auth:
                 raise HTTPException(409, "后端、模型或费用上限已变更，请重新打开「我读完了」确认")
             url = ""
             try:
@@ -1100,22 +1139,27 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                         raise ValueError("论文名模式不接受链接；请切换到链接模式")
                 else:
                     url = capture.parse_shared_url(shared) if shared else ""
-                    ops.validate_manual([url] if url else [], "read", None, False, text, pdf)
+                    ops.validate_manual([url] if url else [], state, None, False, text, pdf)
                     if pdf is not None and (
                         len(pdf) > ops.MAX_PDF_UPLOAD or not pdf.startswith(b"%PDF")
                     ):
                         raise ops.OpsError("只接受 30MB 以内的 PDF 文件")
             except (ops.OpsError, ValueError) as exc:
-                return capture_form(request, mode, error=str(exc), values=form)
+                return capture_form(request, mode, error=str(exc), values=form,
+                                    simple=simple, state=state)
 
-        initial_result = {"quick_capture": auth, "capture_mode": mode}
+        initial_result = {"quick_capture": auth, "capture_mode": mode, "simple_capture": simple,
+                          "capture_state": state, "capture_organize": organize}
+        paper_options = {"queue": state == "later"} if simple else {}
         if mode == "paper":
             kind = f"paper-quick-{uuid.uuid4().hex}"
             label = f"我读完了 · 论文：{query}"
 
             def run(task: Task) -> dict:
                 with _http_client(_fetch_settings()) as client:
-                    result = papers.import_by_name(query, task.log, ingest=False, client=client)
+                    result = papers.import_by_name(
+                        query, task.log, ingest=False, client=client, **paper_options,
+                    )
                 return finish_capture(result, result.get("material_id"), task, auth)
         else:
             kind = f"capture-{uuid.uuid4().hex}"
@@ -1126,12 +1170,33 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 with _http_client(_fetch_settings()) as client:
                     result = capture.import_url_or_content(
                         shared, task.log, title=title, text=text, pdf=pdf, client=client,
+                        state=state,
                     )
                 added = (result.get("results") or [{}])[0]
                 return finish_capture(result, added.get("item_id"), task, auth)
 
         task = tasks.start(kind, label, run, initial_result=initial_result)
-        return RedirectResponse(f"/task-history/{task.id}", status_code=303)
+        return capture_redirect(task, simple)
+
+    def capture_redirect(task: Task, simple: bool) -> RedirectResponse:
+        path = "/capture/result" if simple else "/task-history"
+        return RedirectResponse(f"{path}/{task.id}", status_code=303)
+
+    @app.get("/capture/result/{task_id}", response_class=HTMLResponse)
+    def capture_result(request: Request, task_id: str, fragment: bool = False) -> HTMLResponse:
+        task = tasks.get(task_id)
+        if task is None or task.id != task_id or not task.result.get("simple_capture"):
+            raise HTTPException(404, "导入记录不存在")
+        result = task.result
+        changes = next(
+            (item["changes"] for item in (result.get("ingest") or {}).get("items", [])
+             if item.get("changes")), {},
+        )
+        pages = _visible_changes(_wiki(), changes) if changes else []
+        return templates.TemplateResponse(
+            request, "_capture_result.html" if fragment else "capture_result.html",
+            {"task": task, "result": result, "pages": pages, "changes": changes},
+        )
 
     @app.post("/quick-capture/papers/{task_id}/choose", response_class=HTMLResponse)
     async def quick_capture_paper_choose(request: Request, task_id: str):
@@ -1149,23 +1214,28 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 or not any(c["id"] == candidate_id for c in prior.result.get("candidates", []))):
             raise HTTPException(409, "候选不属于该已授权快捷任务")
         kind = f"paper-quick-choice-{task_id}"
+        simple = bool(prior.result.get("simple_capture"))
+        state = prior.result.get("capture_state", "read")
+        paper_options = {"queue": state == "later"} if simple else {}
         previous_choice = tasks.get(kind)
         if previous_choice and (
             previous_choice.running or previous_choice.result.get("material_id")
         ):
-            return RedirectResponse(f"/task-history/{previous_choice.id}", status_code=303)
+            return capture_redirect(previous_choice, simple)
 
         def run(task: Task) -> dict:
             with _http_client(_fetch_settings()) as client:
                 result = papers.choose_candidate(
-                    search_id, candidate_id, task.log, ingest=False, client=client,
+                    search_id, candidate_id, task.log, ingest=False, client=client, **paper_options,
                 )
             return finish_capture(result, result.get("material_id"), task, auth)
 
         task = tasks.start(kind, "我读完了 · 导入已选论文", run, initial_result={
             "quick_capture": auth, "capture_choice_of": task_id,
+            "simple_capture": simple, "capture_state": state,
+            "capture_organize": prior.result.get("capture_organize", True),
         })
-        return RedirectResponse(f"/task-history/{task.id}", status_code=303)
+        return capture_redirect(task, simple)
 
     @app.get("/add", response_class=HTMLResponse)
     def add_page(request: Request) -> HTMLResponse:
@@ -2206,6 +2276,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "url": safe_url(row["url"]),
                 "pdf": resource if (resource or "").lower().endswith(".pdf") else None,
                 "references": references[row["id"]],
+                "changes": _visible_changes(wiki, json.loads(row["changes_json"]))
+                if row["changes_json"] else [],
             })
         last_week = today - timedelta(days=7 + today.weekday())
         return templates.TemplateResponse(request, "reading_review.html", {
@@ -2220,6 +2292,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         query = request.query_params.get("q", "").strip()
         kind = request.query_params.get("kind", "")
         view = request.query_params.get("view", "active")
+        manage = request.query_params.get("manage") == "1" or view != "active"
         if (kind and kind not in KIND_TITLES) or view not in {"active", "trash", "all"}:
             raise HTTPException(400, "未知知识页筛选条件")
         with _conn() as conn:
@@ -2250,7 +2323,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             request,
             "wiki.html",
             {"entries": entries, "count": len(entries), "query": query, "kind": kind,
-             "view": view, "available_kinds": available_kinds,
+             "view": view, "available_kinds": available_kinds, "manage": manage,
              "notice": request.query_params.get("notice", ""), "read_rows": read_rows,
               "ingest_task": tasks.get("wiki_ingest")},
         )

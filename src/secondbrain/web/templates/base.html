@@ -12,57 +12,44 @@
 <body>
   <a class="skip-link" href="#main-content">跳到内容</a>
   {% with path = request.url.path %}
-  {% set reading_active = path == '/later' or path == '/add' or path.startswith('/item/') or path.startswith('/papers/') %}
-  {% set section = '知识库' if path.startswith('/wiki') else '信源' if path.startswith('/sources') else '任务记录' if path.startswith('/task-history') else '材料存档' if path == '/materials' else '阅读列表' if reading_active else '设置与管理' if path in ['/ops', '/profile'] else '推荐历史' if path == '/history' else '辅助推荐' if path == '/recommendations' else '概览' %}
+  {% set review_active = path in ['/later', '/wiki/reading-review'] %}
+  {% set add_active = path == '/' or path.startswith('/capture/') or path in ['/add', '/quick-capture'] or path.startswith('/papers/') %}
+  {% set knowledge_active = path.startswith('/wiki') and not review_active %}
+  {% set section = '添加' if add_active else '回顾' if review_active else '知识库' if knowledge_active else '设置与管理' if path == '/ops' else '' %}
   <aside class="app-sidebar" id="app-sidebar" aria-label="工作空间导航">
     <div class="sidebar-brand">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">S</span>Second Brain</a>
       <button class="fb icon-button mobile-only" id="nav-close" type="button" aria-label="关闭导航">×</button>
     </div>
     <div class="sidebar-content">
-      <p class="nav-label">工作空间</p>
       <nav class="main-nav" aria-label="主要功能">
         {% for href, label, icon, active in [
-          ('/later', '阅读列表', 'M4 4h16v16H4z M4 14h5l2 3h2l2-3h5', reading_active),
-          ('/sources', '信源', 'M5 11a8 8 0 0 1 8 8 M5 4a15 15 0 0 1 15 15 M5 19h.01', path.startswith('/sources')),
-          ('/wiki', '知识库', 'M12 5C8 2 4 3 3 4v15c3-2 6-1 9 1 3-2 6-3 9-1V4c-3-2-6-1-9 1z M12 5v15', path.startswith('/wiki'))
+          ('/', '添加', 'M12 5v14 M5 12h14', add_active),
+          ('/wiki/reading-review', '回顾', 'M3 12a9 9 0 1 0 2-6 M3 4v5h5 M12 7v5l3 2', review_active),
+          ('/wiki', '知识库', 'M12 5C8 2 4 3 3 4v15c3-2 6-1 9 1 3-2 6-3 9-1V4c-3-2-6-1-9 1z M12 5v15', knowledge_active)
         ] %}
         <a href="{{ href }}" class="nav-link{% if active %} active{% endif %}"{% if active %} aria-current="{{ 'page' if path == href else 'location' }}"{% endif %}>
           <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="{{ icon }}"/></svg>{{ label }}
         </a>
         {% endfor %}
-        <div class="nav-sub" aria-label="知识库视图">
-          <a href="/wiki"{% if path == '/wiki' %} aria-current="page"{% endif %}>知识页面</a>
-          <a href="/wiki/reading-review"{% if path == '/wiki/reading-review' %} aria-current="page"{% endif %}>阅读回顾</a>
-          <a href="/wiki/graph"{% if path == '/wiki/graph' %} aria-current="page"{% endif %}>关系图谱</a>
-        </div>
       </nav>
-      <p class="nav-label">资料与工具</p>
-      <a class="nav-link{% if path == '/materials' %} active{% endif %}" href="/materials"{% if path == '/materials' %} aria-current="page"{% endif %}>
-        <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M3 4h18v5H3z M5 9v11h14V9 M10 13h4"/></svg>材料存档
-      </a>
-      <a class="nav-link{% if path.startswith('/task-history') %} active{% endif %}" href="/task-history"{% if path == '/task-history' %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M8 4h12v16H4V8 M8 4v4H4 M8 12h8 M8 16h5"/></svg>任务记录</a>
-      <details class="sidebar-tools"{% if path in ['/recommendations', '/history'] %} open{% endif %}>
-        <summary>辅助推荐</summary>
-        <div class="nav-sub"><a href="/recommendations"{% if path == '/recommendations' %} aria-current="page"{% endif %}>推荐结果</a><a href="/history"{% if path == '/history' %} aria-current="page"{% endif %}>推荐历史</a></div>
-      </details>
     </div>
     <div class="sidebar-bottom">
       <a class="nav-link{% if path in ['/ops', '/profile'] %} active{% endif %}" href="/ops"{% if path == '/ops' %} aria-current="page"{% endif %}>
         <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M4 7h16 M4 17h16 M8 4v6 M16 14v6"/></svg>设置与管理
       </a>
+      {% if path == '/ops' %}
       <label class="theme-control" for="theme-select">外观
         <select id="theme-select" name="theme" disabled><option value="system">跟随系统</option><option value="light">亮色</option><option value="dark">暗色</option></select>
       </label>
-      <p class="local-status"><span aria-hidden="true"></span>本地工作空间</p>
+      {% endif %}
     </div>
   </aside>
   <button id="nav-backdrop" class="nav-backdrop" type="button" aria-label="关闭导航" hidden></button>
   <div class="app-frame" id="app-frame">
     <header class="topbar">
       <button id="nav-toggle" type="button" class="fb icon-button mobile-only" aria-label="打开导航" aria-controls="app-sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M4 6h16 M4 12h16 M4 18h16"/></svg></button>
-      <nav class="breadcrumb" aria-label="当前位置"><a href="/">工作空间</a><span aria-hidden="true">/</span><span>{{ section }}</span></nav>
-      {% if path not in ['/', '/add', '/later', '/materials', '/sources'] %}<a class="fb topbar-add" href="/add"><span aria-hidden="true">＋</span>添加材料</a>{% endif %}
+      <nav class="breadcrumb" aria-label="当前位置"><a href="/">Second Brain</a>{% if section %}<span aria-hidden="true">/</span><span>{{ section }}</span>{% endif %}</nav>
     </header>
   {% endwith %}
     <main id="main-content" tabindex="-1">

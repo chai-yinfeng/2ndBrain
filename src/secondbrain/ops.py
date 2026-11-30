@@ -222,6 +222,7 @@ def ingest_items(
     ids: list[int], echo: Echo, *, force: bool = False, include_notes: bool = False,
     require_read: bool = False, expected_backend: str | None = None,
     expected_models: dict[str, str] | None = None,
+    publish: bool = False,
 ) -> IngestSummary:
     """逐项复用已有模型流程与缓存，共享单次运行费用上限。"""
     from secondbrain.wiki.ingest import ingest_item, material_input_hash, promote_material
@@ -302,9 +303,10 @@ def ingest_items(
             )
             if compiled and not force:
                 _require_active(conn, iid)
-                if row["reading_state"] == "read":
+                if row["reading_state"] == "read" or publish:
+                    status = "recorded" if row["reading_state"] == "read" else "curated"
                     summary.updated += [
-                        slug for slug in promote_material(wiki, iid)
+                        slug for slug in promote_material(wiki, iid, status=status)
                         if slug not in summary.updated
                     ]
                 summary.cached.append(iid)
@@ -342,6 +344,7 @@ def ingest_items(
                 result, _, _ = ingest_item(
                     conn, wiki, backend, profile, row, fs, today,
                     on_usage=account, user_notes=notes, include_notes=include_notes,
+                    publish=publish,
                 )
             except LLMError as exc:
                 if not getattr(exc, "accounted", False):
@@ -361,7 +364,7 @@ def ingest_items(
                 continue
             cost = summary.cost - before
             item.update(status="processed", created=result.created, updated=result.updated,
-                        rejected=result.rejected, cost=cost)
+                        rejected=result.rejected, cost=cost, changes=result.changes)
             summary.created += [s for s in result.created if s not in summary.created]
             summary.updated += [s for s in result.updated if s not in summary.updated]
             echo(f"  新建：{', '.join(result.created) or '无'}")
@@ -1504,8 +1507,8 @@ def add_manual(
     urls = validate_manual(urls, state, feedback, ingest, text, pdf)
     if reference_only and (not urls or text or pdf is not None):
         raise OpsError("网页引用只接受 URL；不抓取正文，请在登记阅读时提供学习笔记")
-    if fallback_to_reference and (len(urls) > 1 or state != "read" or ingest):
-        raise OpsError("快捷补救仅用于单份已读导入，整理必须另行授权")
+    if fallback_to_reference and (len(urls) > 1 or state not in (None, "later", "read") or ingest):
+        raise OpsError("快捷补救仅用于单份材料，整理必须另行授权")
     if learning_notes is not None or discussion_url is not None:
         if state != "read" or len(urls) > 1:
             raise OpsError("学习记录仅用于单份已读材料")

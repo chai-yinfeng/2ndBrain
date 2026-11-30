@@ -143,7 +143,7 @@ class Page:
     def knowledge_status(self) -> str:
         """无标记历史页保持 legacy；不能由文件存在推断用户读过。"""
         status = self.meta.get("knowledge_status")
-        return status if status in ("draft", "recorded", "legacy") else "legacy"
+        return status if status in ("draft", "recorded", "curated", "legacy") else "legacy"
 
     @property
     def material_sync_status(self) -> str | None:

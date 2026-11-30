@@ -3,8 +3,9 @@
 {% block content %}
 <div class="page-header">
   <div><p class="eyebrow">阅读与学习</p><h1>阅读列表</h1><p class="meta">自己维护的稍后清单。阅读可以留在原站或其他工具；读完一键标为已读，不调用 AI。</p></div>
-  <div class="page-actions"><a class="fb" href="/sources">浏览信源</a><a class="fb primary" href="/add">添加材料</a></div>
+  <div class="page-actions"><a class="fb primary" href="/?state=later">加入待读</a></div>
 </div>
+<nav class="subnav" aria-label="回顾视图"><a href="/wiki/reading-review">已读</a><a href="/later" aria-current="page">待读</a></nav>
 <div class="toolbar">
   <label for="reading-search" class="sr-only">搜索标题或来源</label>
   <input id="reading-search" type="search" placeholder="搜索标题或来源…" data-list-filter="reading-list" data-filter-status="reading-count" aria-controls="reading-list">
@@ -27,7 +28,7 @@
     </details>
   </div>
 </article>
-{% else %}<div class="empty"><h3>留一点空间给想读的内容</h3><p>没有待读材料。信源采集不会自动填满这个列表。</p><a class="fb" href="/add">添加第一份材料</a></div>{% endfor %}
+{% else %}<div class="empty"><p>还没有待读材料。</p><a class="fb" href="/?state=later">加入待读</a></div>{% endfor %}
 <p class="empty" data-filter-empty hidden>没有匹配的材料。试试其他关键词，或清除搜索。</p>
 </div>
 <p class="meta section-note">已经读过或只想保存的内容，可在<a href="/materials">材料存档</a>中查找。</p>

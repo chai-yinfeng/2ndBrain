@@ -62,7 +62,7 @@ def test_batch_confirmation_binds_selection_and_reports_each_item(environment):
             ids.append(settle(app, "manual_add")["results"][0]["item_id"])
         assert count_calls() == 0
         first, second, unselected = ids
-        assert 'name="item_ids"' in client.get("/wiki").text
+        assert 'name="item_ids"' in client.get("/wiki?manage=1").text
         endpoint = "/tasks/wiki_ingest"
         unconfirmed = client.post(endpoint, data={"confirm": "yes", "item_ids": [first]})
         assert unconfirmed.status_code == 409

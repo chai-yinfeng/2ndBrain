@@ -4,10 +4,10 @@
 <header class="page-header">
   <div><h1>阅读回顾</h1><p class="meta">沿着已读登记，回看材料、整理摘要与引用它们的知识页。</p></div>
   <div class="page-actions">
-    <a class="fb" href="/add?state=read">仅登记已读</a>
-    <a class="fb primary" href="/quick-capture">登记并整理</a>
+    <a class="fb primary" href="/?state=read">记录已读</a>
   </div>
 </header>
+<nav class="subnav" aria-label="回顾视图"><a href="/wiki/reading-review" aria-current="page">已读</a><a href="/later">待读</a></nav>
 <div class="review-controls">
   <nav class="toolbar" aria-label="回顾周次">
     <a class="fb" href="/wiki/reading-review?week={{ prev_week }}">前一周</a>
@@ -48,7 +48,7 @@
       {% if row.content_completeness != 'missing' and not entry.pdf %}<a href="/item/{{ row.id }}?original=1#original">查看已保存内容</a>{% endif %}
       {% if row.content_completeness in ('missing', 'abstract', 'partial') %}<a href="/item/{{ row.id }}#complete">补充正文或 PDF</a>{% endif %}
     </div>
-    {% if page or entry.references %}
+    {% if page or entry.references or entry.changes %}
     <div class="review-knowledge">
       {% if page %}
         {% if page.meta.summary %}
@@ -62,6 +62,11 @@
         <p class="meta">引用此材料的知识页</p>
         <ul class="review-references">{% for related in entry.references %}<li><a href="/wiki/page/{{ related.slug|urlencode }}">{{ related.title }}</a></li>{% endfor %}</ul>
       {% endif %}
+      {% if entry.changes %}
+      <details><summary>最近一次整理的改动</summary>
+        {% with pages=entry.changes %}{% include "_wiki_changes.html" %}{% endwith %}
+      </details>
+      {% endif %}
     </div>
     {% else %}
       <p class="meta review-unsorted">暂无知识页{% if row.content_completeness != 'missing' %} · <a href="/item/{{ row.id }}?organize=1#wiki-organize">前往整理</a>{% endif %}</p>
@@ -71,6 +76,6 @@
   </div>
 </section>
 {% else %}
-<p class="empty panel">这一周没有已读登记。可以切换日期，或<a href="/quick-capture">登记刚读完的材料</a>。</p>
+<p class="empty panel">这一周没有已读登记。可以切换日期，或<a href="/?state=read">记录刚读完的材料</a>。</p>
 {% endfor %}
 {% endblock %}

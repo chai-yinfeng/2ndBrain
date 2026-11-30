@@ -49,6 +49,7 @@ class IngestResult:
     usage: Usage | None = None
     calls: list[tuple[str, Usage]] = field(default_factory=list)
     error: str | None = None
+    changes: dict = field(default_factory=dict)
 
 
 def _material_text(row: sqlite3.Row) -> tuple[str, str]:
@@ -87,7 +88,7 @@ def _user_notes(wiki: Wiki, item_id: int, notes: str | None = None) -> str:
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
-def promote_material(wiki: Wiki, item_id: int) -> list[str]:
+def promote_material(wiki: Wiki, item_id: int, *, status: str = "recorded") -> list[str]:
     """登记已有编译结果，不调用模型、不修改个人文字或回收状态。"""
     wiki.reload_pages()
     material = wiki.material_page(item_id)
@@ -104,8 +105,8 @@ def promote_material(wiki: Wiki, item_id: int) -> list[str]:
             pages.append(page)
     updated = []
     for page in pages:
-        if page.knowledge_status != "recorded":
-            page.meta["knowledge_status"] = "recorded"
+        if page.knowledge_status != "recorded" and page.knowledge_status != status:
+            page.meta["knowledge_status"] = status
             wiki.save_page(page)
             updated.append(page.slug)
     wiki.rebuild_index()
@@ -292,16 +293,18 @@ def apply_plan(
     user_notes: str | None = None,
     bibliography: dict | None = None,
     include_notes: bool | None = None,
+    publish: bool = False,
 ) -> IngestResult:
     """保守追加并重建索引；Markdown 为事实来源，不覆盖个人内容或回收页。"""
     wiki.reload_pages()
     result = IngestResult(row["id"], row["title"])
+    original_bodies = {slug: page.body for slug, page in wiki.pages.items()}
     result.rejected.extend(f"解析时丢弃 {d}" for d in plan.dropped)
     material = wiki.material_page(row["id"])
     material_slug = material.slug if material is not None else f"material-{row['id']}"
     notes = _user_notes(wiki, row["id"], user_notes)
     recorded = "reading_state" in row.keys() and row["reading_state"] == "read"
-    status = "recorded" if recorded else "draft"
+    status = "recorded" if recorded else "curated" if publish else "draft"
     if material is not None and material.is_trashed:
         raise WikiError("知识页已回收，请先恢复再整理")
     if material is not None and material.type not in {"material", "paper"}:
@@ -318,8 +321,8 @@ def apply_plan(
     material.meta["material_id"] = row["id"]
     if not material.meta.get("material_kind"):
         material.meta["material_kind"] = classify_material(row, bibliography)
-    if recorded:
-        material.meta["knowledge_status"] = "recorded"
+    if recorded or (publish and material.knowledge_status != "recorded"):
+        material.meta["knowledge_status"] = status
     material.meta["input_hash"] = material_input_hash(row, notes, include_notes=include_notes)
     if include_notes is not None:
         material.meta["input_includes_notes"] = include_notes
@@ -345,8 +348,10 @@ def apply_plan(
         page.body = add_list_items(page.body, "来源", [link])
 
     def mark_updated(page: Page) -> None:
-        if page.meta.get("generated_by") == "wiki_ingest" and recorded:
-            page.meta["knowledge_status"] = "recorded"
+        if page.meta.get("generated_by") == "wiki_ingest" and (
+            recorded or (publish and page.knowledge_status == "draft")
+        ):
+            page.meta["knowledge_status"] = status
         add_source(page)
         touched[page.slug] = page
         if page.slug not in result.created and page.slug not in result.updated:
@@ -444,7 +449,7 @@ def apply_plan(
         if page.type in {"concept", "entity"} and page.meta.get("generated_by") == "wiki_ingest"
     )
     material.meta["generated_pages"] = sorted(generated)
-    if recorded:
+    if recorded or publish:
         for name in generated:
             page = wiki.find(name)
             if (
@@ -456,6 +461,21 @@ def apply_plan(
                 mark_updated(page)
     for page in touched.values():
         wiki.save_page(page)
+    blocks = re.compile(
+        rf"<!-- wiki-ingest:start (material-{row['id']}:[0-9a-f]{{20}}) -->\n"
+        rf"<!-- \1 -->\n\n(.*?)\n\n<!-- wiki-ingest:end \1 -->",
+        re.S,
+    )
+    result.changes = {
+        "summary": plan.summary.strip()[:500], "pages": [
+            {"slug": slug, "action": action, "excerpt": " ".join(
+                match[2] for match in blocks.finditer(touched[slug].body)
+                if f"<!-- {match[1]} -->" not in original_bodies.get(slug, "")
+            )[:320]}
+            for action, slugs in (("created", result.created), ("updated", result.updated))
+            for slug in slugs
+        ],
+    }
     wiki.rebuild_index()
     lines = [f"新建 [[{s}]]" for s in result.created] + [f"更新 [[{s}]]" for s in result.updated]
     lines += [f"拒绝：{r}" for r in result.rejected]
@@ -523,6 +543,7 @@ def ingest_item(
     on_usage: Callable[[str, Usage], None] | None = None,
     user_notes: str | None = None,
     include_notes: bool | None = None,
+    publish: bool = False,
 ) -> tuple[IngestResult | None, float, list[dict]]:
     """返回 (result, 保守费用预留, 汇总阶段消息)；预估时 result=None、分块正文待生成。
 
@@ -633,10 +654,14 @@ def ingest_item(
         wiki, plan, row, profile, today,
         provenance=provenance, user_notes=learning_notes, include_notes=include_notes,
         bibliography=db.material_bibliography(conn, row["id"]),
+        publish=publish,
     )
     result.usage = usage
     result.calls = calls
-    db.record_ingest(conn, row["id"], result.created + result.updated, datetime.now(UTC))
+    db.record_ingest(
+        conn, row["id"], result.created + result.updated, datetime.now(UTC),
+        changes=result.changes,
+    )
     conn.execute("UPDATE items SET processing_status = 'processed' WHERE id = ?", (row["id"],))
     conn.commit()
     return result, estimate, messages

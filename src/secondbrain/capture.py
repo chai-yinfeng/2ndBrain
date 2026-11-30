@@ -39,15 +39,16 @@ def import_url_or_content(
     text: str | None = None,
     pdf: bytes | None = None,
     client=None,
+    state: str | None = "read",
 ) -> dict:
-    """Save one read material; keep a reference when a remote document cannot be fetched.
+    """Save one material and keep a reference when a remote document cannot be fetched.
 
     The caller manages model authorization and resumable task state separately.
     """
     result = ops.add_manual(
         [parse_shared_url(shared)] if shared.strip() else [],
         echo,
-        state="read",
+        state=state,
         title=title,
         text=text,
         pdf=pdf,

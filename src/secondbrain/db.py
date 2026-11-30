@@ -346,6 +346,8 @@ MIGRATIONS: list[str] = [
         created_at TEXT NOT NULL
     );
     """,
+    # v16：保留最近一次实际整理的摘要、知识页变动及正文摘录。
+    "ALTER TABLE wiki_ingests ADD COLUMN changes_json TEXT;",
 ]
 
 # 文章反馈（ADR 0013）：反馈类型 → 按钮文字（顺序即页面上的按钮顺序）。
@@ -1175,9 +1177,10 @@ def reading_review_items(
         """
         SELECT i.id, i.title, i.url, i.read_at, i.source_id, s.type AS source_type,
                i.doi, i.arxiv_id, i.extract_method, i.content_completeness,
-               i.processing_status, i.resource_path
+               i.processing_status, i.resource_path, w.changes_json
         FROM items i
         LEFT JOIN material_lifecycle m ON m.item_id = i.id
+        LEFT JOIN wiki_ingests w ON w.item_id = i.id
         LEFT JOIN sources s ON s.id = i.source_id
         WHERE i.reading_state = 'read' AND i.read_at >= ? AND i.read_at < ?
           AND COALESCE(m.trashed, 0) = 0
@@ -1209,12 +1212,31 @@ def ingested_ids(conn: sqlite3.Connection) -> set[int]:
     )}
 
 
-def record_ingest(conn: sqlite3.Connection, item_id: int, pages: list[str], ts: datetime) -> None:
+def record_ingest(
+    conn: sqlite3.Connection, item_id: int, pages: list[str], ts: datetime,
+    *, changes: dict | None = None,
+) -> None:
     require_canonical(conn, item_id)
     conn.execute(
-        "INSERT OR REPLACE INTO wiki_ingests (item_id, ts, pages) VALUES (?, ?, ?)",
-        (item_id, format_time(ts), json.dumps(pages, ensure_ascii=False)),
+        "INSERT OR REPLACE INTO wiki_ingests (item_id, ts, pages, changes_json)"
+        " VALUES (?, ?, ?, ?)",
+        (item_id, format_time(ts), json.dumps(pages, ensure_ascii=False),
+         json.dumps(changes, ensure_ascii=False) if changes else None),
     )
+
+
+def recent_ingests(conn: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT i.id, i.title, w.pages, w.changes_json FROM wiki_ingests w
+        JOIN items i ON i.id = w.item_id
+        LEFT JOIN material_lifecycle m ON m.item_id = i.id
+        WHERE COALESCE(m.trashed, 0) = 0
+          AND i.id NOT IN (SELECT alias_id FROM material_aliases)
+        ORDER BY w.ts DESC, i.id DESC LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
 
 
 def gained_item_ids(conn: sqlite3.Connection) -> list[int]:

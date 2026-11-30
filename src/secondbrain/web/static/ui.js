@@ -24,14 +24,28 @@
     }
   });
   document.addEventListener("DOMContentLoaded", () => {
+    const capture = document.querySelector("[data-capture]");
+    const upload = capture?.querySelector('input[type="file"]');
+    if (upload) {
+      capture.addEventListener("dragover", event => {
+        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+      });
+      capture.addEventListener("drop", event => {
+        event.preventDefault();
+        const files = event.dataTransfer.files;
+        if (files.length === 1) upload.files = files;
+      });
+    }
     const select = document.getElementById("theme-select");
-    select.disabled = false;
-    select.value = preference;
-    select.addEventListener("change", () => {
-      preference = valid(select.value);
-      try { localStorage.setItem(key, preference); } catch (_) { /* Apply for this page even without storage. */ }
-      applyTheme();
-    });
+    if (select) {
+      select.disabled = false;
+      select.value = preference;
+      select.addEventListener("change", () => {
+        preference = valid(select.value);
+        try { localStorage.setItem(key, preference); } catch (_) { /* Apply for this page even without storage. */ }
+        applyTheme();
+      });
+    }
     const sidebar = document.getElementById("app-sidebar");
     const frame = document.getElementById("app-frame");
     const trigger = document.getElementById("nav-toggle");

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}确认 AI 整理 · Second Brain{% endblock %}
 {% block content %}
-<header class="page-header"><div><h1>确认 AI 整理</h1><p class="meta">已选 {{ rows|length }} 份已读材料。当前只是预览，尚未调用模型。</p></div></header>
+<header class="page-header"><div><h1>确认 AI 整理</h1><p class="meta">已选 {{ rows|length }} 份{% if not single %}已读{% endif %}材料。当前只是预览，尚未调用模型。</p></div></header>
 <section class="panel">
   <p>所选后端：<strong>{{ backend }}</strong>{% if backend == 'fake' %}（本地模拟，不对外发送）{% else %} · 整理 {{ models.strong }}，长文分段 {{ models.cheap }}{% endif %}。</p>
   <p>对未命中缓存的材料，提供本地保存的正文（或摘要）、标题、来源元数据、知识目录、相关页面摘录及关系。长文逐段处理，不把多份材料合成一次调用。</p>

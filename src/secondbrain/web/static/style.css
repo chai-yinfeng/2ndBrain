@@ -83,6 +83,26 @@ h2 small { color: var(--muted); font-weight: 400; margin-left: 5px; }
 p { margin: 8px 0 14px; }
 .meta, .help { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .meta { margin: 3px 0; }
+.capture-layout { max-width: 660px; margin-inline: auto; }
+.capture-form { display: grid; gap: 12px; margin-block: 24px 36px; }
+.capture-form textarea { width: 100%; min-height: 112px; padding: 12px 14px;
+  font-size: 16px; border-color: var(--border); border-radius: 8px; }
+.capture-form > input:not([type="hidden"]) { width: 100%; font-size: 16px; }
+.capture-inputs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.capture-inputs label { font-weight: 600; }
+.capture-inputs input { min-width: 0; max-width: 100%; flex: 1 1 220px; }
+.capture-alternate { text-decoration: underline; text-underline-offset: 3px; }
+.capture-disclosure { font-size: 12px; color: var(--muted); justify-self: start; }
+.capture-recent { border-block-start: 1px solid var(--border); }
+.capture-entry, .capture-candidate { padding-block: 12px; border-block-end: 1px solid var(--border);
+  overflow-wrap: anywhere; }
+.capture-entry h3, .capture-candidate h3 { font-size: 16px; }
+.capture-entry p, .capture-changes p { margin: 4px 0; }
+.capture-changes { padding: 0; list-style: none; }
+.capture-changes li { margin-block: 6px; overflow-wrap: anywhere; }
+.capture-changes li > .meta { margin-inline-end: 6px; }
+.capture-changes a, .capture-result a:not(.fb) { text-decoration: underline; text-underline-offset: 3px; }
+.capture-result { overflow-wrap: anywhere; }
 .review-controls { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
 .review-controls [aria-current="page"] { background: var(--surface); font-weight: 600; }
 .review-period { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
