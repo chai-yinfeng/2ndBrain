@@ -42,6 +42,10 @@
         "underlay-shape": "ellipse", "underlay-padding": 5, "border-color": color("--accent")}},
       {selector: "edge.focus-edge", style: {width: 1.8,
         "line-color": color("--accent"), opacity: 0.86}},
+      {selector: "node[review_role = 'material']", style: {"border-color": color("--fg"),
+        "border-width": 3}},
+      {selector: "node[review_role = 'evidence']", style: {"border-color": color("--fg"),
+        "border-width": 2.5, "border-style": "dashed"}},
       {selector: "node:selected", style: {"underlay-opacity": 0.25,
         "font-weight": 600, "z-index": 10}}
     ];
@@ -55,7 +59,9 @@
     const neighbors = new Map(data.nodes.map(node => [node.id, new Set()]));
     const searchTerms = new Map(data.nodes.map(node => [node.id,
       [node.label, node.id, ...(node.aliases || [])].join(" ").toLocaleLowerCase()]));
-    const ranked = [...data.nodes].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+    const ranked = [...data.nodes].sort((a, b) =>
+      Number(Boolean(b.review_role)) - Number(Boolean(a.review_role))
+      || b.degree - a.degree || a.id.localeCompare(b.id));
     data.edges.forEach(edge => {
       neighbors.get(edge.source).add(edge.target);
       neighbors.get(edge.target).add(edge.source);
@@ -237,6 +243,8 @@
           cy.elements().difference(adjacent).addClass("dimmed");
           adjacent.nodes().not(node).addClass("one-hop");
           node.connectedEdges().addClass("focus-edge");
+        } else if (data.nodes.some(node => node.review_role && visible.has(node.id))) {
+          cy.nodes().not("[review_role]").addClass("dimmed");
         }
       });
       updateLabels();

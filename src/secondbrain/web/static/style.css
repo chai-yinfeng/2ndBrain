@@ -83,6 +83,29 @@ h2 small { color: var(--muted); font-weight: 400; margin-left: 5px; }
 p { margin: 8px 0 14px; }
 .meta, .help { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .meta { margin: 3px 0; }
+.review-controls { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.review-controls [aria-current="page"] { background: var(--surface); font-weight: 600; }
+.review-period { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.review-period small { margin-inline-start: 8px; }
+.review-day { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(0, 5fr); gap: 20px;
+  border-block-start: 1px solid var(--border); padding-block: 18px; }
+.review-day header .fb { margin-block-start: 6px; }
+.review-entry + .review-entry { border-block-start: 1px solid var(--border); margin-block-start: 16px;
+  padding-block-start: 16px; }
+.review-meta, .review-links, .review-references { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.review-meta time { font-variant-numeric: tabular-nums; }
+.review-entry h4 { font-size: 16px; line-height: 1.45; margin: 3px 0 5px; overflow-wrap: anywhere; }
+.review-links, .review-knowledge a, .review-unsorted a { text-decoration: underline;
+  text-underline-offset: 3px; }
+.review-knowledge { background: var(--surface); border-inline-start: 2px solid var(--graph-concept);
+  margin-block-start: 10px; padding: 8px 12px; overflow-wrap: anywhere; }
+.review-knowledge .meta:not(:first-child) { margin-block-start: 7px; }
+.review-summary { margin: 3px 0 4px; max-width: 70ch; }
+.review-references { padding: 0; margin: 3px 0; list-style: none; }
+.review-unsorted { margin-block-start: 8px; }
+@media (max-width: 640px) {
+  .review-day { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+}
 .eyebrow { color: var(--muted); font-size: 11px; font-weight: 500; margin: 0 0 8px; letter-spacing: .05em; }
 .page-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px; margin: 4px 0 28px; }
 .page-header > div:first-child { flex: 1 1 260px; min-width: 0; }

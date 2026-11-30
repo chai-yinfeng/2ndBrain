@@ -1167,6 +1167,27 @@ def item_detail(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
     ).fetchone()
 
 
+def reading_review_items(
+    conn: sqlite3.Connection, start: datetime, end: datetime
+) -> list[sqlite3.Row]:
+    """Current read registrations in a half-open period, excluding trash and aliases."""
+    return conn.execute(
+        """
+        SELECT i.id, i.title, i.url, i.read_at, i.source_id, s.type AS source_type,
+               i.doi, i.arxiv_id, i.extract_method, i.content_completeness,
+               i.processing_status, i.resource_path
+        FROM items i
+        LEFT JOIN material_lifecycle m ON m.item_id = i.id
+        LEFT JOIN sources s ON s.id = i.source_id
+        WHERE i.reading_state = 'read' AND i.read_at >= ? AND i.read_at < ?
+          AND COALESCE(m.trashed, 0) = 0
+          AND i.id NOT IN (SELECT alias_id FROM material_aliases)
+        ORDER BY i.read_at DESC, i.id DESC
+        """,
+        (format_time(start), format_time(end)),
+    ).fetchall()
+
+
 def item_assessment(conn: sqlite3.Connection, item_id: int, stage: str) -> dict | None:
     row = conn.execute(
         "SELECT data, score, model FROM assessments WHERE item_id = ? AND stage = ?"

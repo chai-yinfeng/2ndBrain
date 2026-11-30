@@ -88,6 +88,10 @@ def test_shared_url_has_explicit_context_and_repeat_uses_cache(offline):
         assert first.result["capture_url"] == URL
         first_calls = calls()
         assert first_calls > 0
+        review = client.get("/wiki/reading-review")
+        assert review.status_code == 200
+        assert f'href="/item/{item_id}"' in review.text
+        assert "AI 整理摘要" in review.text
         second = settle(app, submit(client, url=URL, include_notes="1", force="1"))
         assert second.result["ingest"]["cached"] == [item_id]
         assert calls() == first_calls and offline == [URL]

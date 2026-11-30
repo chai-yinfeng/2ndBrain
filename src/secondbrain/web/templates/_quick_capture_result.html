@@ -5,7 +5,7 @@
     {% with acquisition=row.acquisition %}{% include "_acquisition.html" %}{% endwith %}
   {% endfor %}
   {% if result.capture_item_id %}
-    <p><a class="fb" href="/item/{{ result.capture_item_id }}">打开原材料</a> {% if result.capture_read %}已登记阅读完成。{% else %}已保存材料；阅读完成尚未确认。{% endif %}</p>
+    <p><a class="fb" href="/item/{{ result.capture_item_id }}">打开原材料</a> {% if result.capture_read %}<a class="fb" href="/wiki/reading-review">阅读回顾</a> 已登记阅读完成。{% else %}已保存材料；阅读完成尚未确认。{% endif %}</p>
     {% if result.capture_fallback %}<p>抓取失败，已保留原链接；该引用不等于取得全文。</p>{% endif %}
     {% if result.capture_completeness == 'abstract' %}<p>未取得全文，仅有摘要；未调用 AI。</p>
     {% elif result.capture_completeness == 'missing' %}<p>未取得正文；未调用 AI。</p>

@@ -197,6 +197,27 @@ def _graph_data(wiki: Wiki, *, include_drafts: bool = False) -> dict:
     return graph
 
 
+def _review_rows(start: date, days: int) -> list[sqlite3.Row]:
+    if not 2 <= start.year <= 9998:
+        raise HTTPException(422, "日期超出回顾范围")
+    # Convert each local midnight separately so weeks crossing DST use the correct bounds.
+    midnight = datetime.min.time()
+    with _conn() as conn:
+        return db.reading_review_items(
+            conn, datetime.combine(start, midnight),
+            datetime.combine(start + timedelta(days=days), midnight),
+        )
+
+
+def _review_material_page(wiki: Wiki, item_id: int):
+    try:
+        page = wiki.material_page(item_id)
+    except WikiError:
+        # External edits can leave conflicting pages. The reading record is still valid.
+        return None
+    return page if page and page.is_visible else None
+
+
 def _entry(
     row: sqlite3.Row,
     l1: dict,
@@ -1162,6 +1183,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                     t.running or t.status == "waiting" for t in tasks.records()
                 ),
                 "read_kinds": {k: db.FEEDBACK_KINDS[k] for k in ops.READ_FEEDBACK},
+                "intake_state": "read" if request.query_params.get("state") == "read" else "later",
                 "prefill_url": request.query_params.get("url", ""),
                 "remedy": request.query_params.get("remedy") == "1",
             },
@@ -2153,6 +2175,45 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
 
     # ---------- wiki ----------
 
+    @app.get("/wiki/reading-review", response_class=HTMLResponse)
+    def reading_review(request: Request, week: date | None = None) -> HTMLResponse:
+        today = date.today()
+        target = week or today
+        # Validate before subtracting to get Monday (the earliest date may underflow).
+        if not 2 <= target.year <= 9998:
+            raise HTTPException(422, "日期超出回顾范围")
+        start = target - timedelta(days=target.weekday())
+        rows = _review_rows(start, 7)
+        wiki = _wiki()
+        selected_ids = {row["id"] for row in rows}
+        references = {item_id: [] for item_id in selected_ids}
+        for page in sorted(wiki.pages.values(), key=lambda page: page.title.casefold()):
+            if page.is_visible and page.kind in {"concept", "entity"}:
+                for item_id in set(page.meta.get("sources") or []) & selected_ids:
+                    references[item_id].append(page)
+        groups: dict[date, list] = {}
+        for row in rows:
+            registered = datetime.fromisoformat(row["read_at"]).astimezone()
+            page = _review_material_page(wiki, row["id"])
+            resource = row["resource_path"]
+            kind = page.kind if page else classify_material(row)
+            if kind == "other" and (resource or "").lower().endswith(".pdf"):
+                kind = "pdf"
+            elif kind == "other" and row["extract_method"] == "manual_text":
+                kind = "text"
+            groups.setdefault(registered.date(), []).append({
+                "row": row, "registered": registered, "page": page, "kind": kind,
+                "url": safe_url(row["url"]),
+                "pdf": resource if (resource or "").lower().endswith(".pdf") else None,
+                "references": references[row["id"]],
+            })
+        last_week = today - timedelta(days=7 + today.weekday())
+        return templates.TemplateResponse(request, "reading_review.html", {
+            "groups": groups, "start": start, "end": start + timedelta(days=6),
+            "prev_week": start - timedelta(days=7), "next_week": start + timedelta(days=7),
+            "today": today, "last_week": last_week, "count": len(rows),
+        })
+
     @app.get("/wiki", response_class=HTMLResponse)
     def wiki_index(request: Request) -> HTMLResponse:
         wiki = _wiki()
@@ -2375,18 +2436,32 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         return RedirectResponse("/wiki/sync", status_code=303)
 
     @app.get("/wiki/graph.json")
-    def wiki_graph_json(drafts: bool = False) -> JSONResponse:
-        return JSONResponse(_graph_data(_wiki(), include_drafts=drafts))
+    def wiki_graph_json(drafts: bool = False, day: date | None = None) -> JSONResponse:
+        wiki = _wiki()
+        graph = _graph_data(wiki, include_drafts=drafts)
+        if day:
+            ids = {row["id"] for row in _review_rows(day, 1)}
+            material_pages = {
+                page.slug for item_id in ids if (page := _review_material_page(wiki, item_id))
+            }
+            for node in graph["nodes"]:
+                if node["id"] in material_pages:
+                    node["review_role"] = "material"
+                elif (wiki.pages[node["id"]].is_visible and node["type"] in {"concept", "entity"}
+                      and ids.intersection(node["sources"])):
+                    node["review_role"] = "evidence"
+        return JSONResponse(graph)
 
     @app.get("/wiki/graph", response_class=HTMLResponse)
-    def wiki_graph(request: Request) -> HTMLResponse:
+    def wiki_graph(request: Request, day: date | None = None) -> HTMLResponse:
         wiki = _wiki()
         include_drafts = request.query_params.get("drafts") == "1"
         graph = _graph_data(wiki, include_drafts=include_drafts)
         types = sorted({node["type"] for node in graph["nodes"]})
         return templates.TemplateResponse(
             request, "wiki_graph.html",
-            {"count": len(graph["nodes"]), "types": types, "include_drafts": include_drafts},
+            {"count": len(graph["nodes"]), "types": types, "include_drafts": include_drafts,
+             "review_day": day},
         )
 
     @app.post("/wiki/relation")
