@@ -19,8 +19,8 @@
 </details>
 <div id="source-task-home">{% with kind="manual_add", task=None, message=None %}{% include "_task.html" %}{% endwith %}</div>
 <dialog id="homepage-preview-dialog" class="source-dialog" aria-labelledby="homepage-preview-title">
-  <header class="source-dialog-header"><h2 id="homepage-preview-title">主页识别与采集范围</h2><div class="page-actions"><span id="homepage-preview-loading" class="htmx-indicator meta" role="status">正在识别…</span><button type="button" class="fb icon-button" data-dialog-close aria-label="关闭识别预览">×</button></div></header>
-  <div class="source-dialog-body"><div data-source-task-host aria-live="polite"></div><div id="homepage-preview"></div></div>
+  <header class="source-dialog-header"><h2 id="homepage-preview-title">主页识别与采集范围</h2><button type="button" class="fb icon-button" data-dialog-close aria-label="关闭识别预览">×</button></header>
+  <div class="source-dialog-body"><span id="homepage-preview-loading" class="htmx-indicator meta" role="status">正在识别…</span><div data-source-task-host aria-live="polite"></div><div id="homepage-preview"></div></div>
   <footer class="source-dialog-footer">关闭不会保存或采用候选；可随时重新识别。</footer>
 </dialog>
 <div class="panel-header">

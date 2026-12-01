@@ -148,10 +148,15 @@ def test_later_page_and_home_link(digest_env, conn):
     client = TestClient(create_app())
     item = conn.execute("SELECT item_id FROM digests LIMIT 1").fetchone()[0]
     home = client.get("/").text
-    assert 'href="/later"' in home
+    assert 'href="/wiki/reading-review"' in home
+    review = client.get("/wiki/reading-review").text
+    assert 'href="/later" class="nav-link"' in review
+    assert 'href="/later">待读' not in review
     assert db.reading_list_items(conn) == []
     client.post(f"/reading/{item}/add")
     page = client.get("/later").text
+    assert 'href="/later" class="nav-link active" aria-current="page"' in page
+    assert 'aria-label="回顾视图"' not in page
     assert f'data-item-id="{item}"' in page
     assert len(db.reading_list_items(conn)) == 1
     client.post(f"/reading/{item}/remove")

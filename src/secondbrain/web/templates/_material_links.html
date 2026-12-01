@@ -1,0 +1,10 @@
+{% macro material_title(links, title) -%}
+<a href="{{ links.primary }}"{% if links.external %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ title }}</a>
+{%- endmacro %}
+
+{% macro material_more(links, title) -%}
+<details class="row-menu">
+  <summary class="fb small" aria-label="{{ title }}：更多操作">···</summary>
+  <div><a href="{{ links.details }}">材料详情</a>{{ caller() if caller is defined }}</div>
+</details>
+{%- endmacro %}

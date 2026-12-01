@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% from "_material_links.html" import material_title, material_more %}
+{% block title %}阅读回顾 · Second Brain{% endblock %}
+{% macro date_label(day) -%}
+<h3 id="day-{{ day }}"><time datetime="{{ day }}">{{ day.strftime('%m月%d日') }}</time></h3>
+<p class="meta">{{ ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'][day.weekday()] }}</p>
+{%- endmacro %}
+{% block content %}
+<header class="page-header">
+  <div><h1>阅读回顾</h1></div>
+  <div class="page-actions">
+    {% if view == 'concepts' %}<a href="/wiki/sync" class="fb">预览待整理材料</a>{% endif %}
+    <a class="fb primary" href="/?state=read">记录已读</a>
+  </div>
+</header>
+<nav class="subnav" aria-label="回顾视图">
+  <a href="/wiki/reading-review?week={{ start }}&amp;view=concepts"{% if view == 'concepts' %} aria-current="page"{% endif %}>按概念看</a>
+  <a href="/wiki/reading-review?week={{ start }}&amp;view=materials"{% if view == 'materials' %} aria-current="page"{% endif %}>按材料看</a>
+</nav>
+<div class="review-controls">
+  <nav class="toolbar" aria-label="回顾周次">
+    <a class="fb" href="/wiki/reading-review?week={{ prev_week }}&amp;view={{ view }}">前一周</a>
+    <a class="fb" href="/wiki/reading-review?view={{ view }}"{% if start <= today <= end %} aria-current="page"{% endif %}>本周</a>
+    {% if next_week <= today %}<a class="fb" href="/wiki/reading-review?week={{ next_week }}&amp;view={{ view }}">后一周</a>{% else %}<button class="fb" type="button" disabled>后一周</button>{% endif %}
+  </nav>
+  <form method="get" class="toolbar" action="/wiki/reading-review">
+    <input type="hidden" name="view" value="{{ view }}">
+    <label class="sr-only" for="review-week">选择日期</label>
+    <input id="review-week" name="week" type="date" value="{{ start }}" required>
+    <button class="fb" type="submit">跳到该周</button>
+  </form>
+</div>
+<h2 class="review-period"><time datetime="{{ start }}">{{ start.strftime('%Y年%m月%d日') }}</time> 至
+  <time datetime="{{ end }}">{{ end.strftime('%m月%d日') }}</time><small>{{ count }} 份已读登记</small></h2>
+{% if view == 'concepts' %}
+<section class="review-topics" aria-label="这周更新的主题">
+  {% for day, topics in topic_changes.items() %}
+  <section class="review-day" aria-labelledby="day-{{ day }}">
+    <header>{{ date_label(day) }}</header>
+    <div class="review-entries">
+  {% for topic in topics %}
+  <article class="review-entry review-topic">
+    <h4><a href="/wiki/page/{{ topic.page.slug|urlencode }}">{{ topic.page.title }}</a></h4>
+    <ul class="review-topic-changes">
+    {% for change in topic.changes %}
+      <li>
+        <p class="meta review-meta"><time datetime="{{ change.organized.isoformat() }}">{{ change.organized.strftime('%H:%M') }}</time><span>{{ {'created':'新增主题', 'updated':'更新主题'}.get(change.action, '涉及主题') }}</span></p>
+        {% if change.excerpt %}<p class="review-summary">{{ change.excerpt }}</p>{% endif %}
+        <p class="review-topic-source"><span class="meta">整理材料</span> {{ material_title(change.links, change.material.title) }}</p>
+      </li>
+    {% endfor %}
+    </ul>
+    {% if topic.older_materials %}
+    <p class="meta">这个主题以前读过的材料</p>
+    <ul class="review-references">{% for material in topic.older_materials %}<li>{{ material_title(material.links, material.title) }}</li>{% endfor %}</ul>
+    {% endif %}
+  </article>
+  {% endfor %}
+    </div>
+  </section>
+  {% else %}
+  <p class="empty panel">这一周没有记录到已整理的主题变更。</p>
+  {% endfor %}
+</section>
+{% else %}
+{% for day, entries in groups.items() %}
+<section class="review-day" aria-labelledby="day-{{ day }}">
+  <header>
+    {{ date_label(day) }}
+    {% if entries|selectattr('page')|list or entries|selectattr('references')|list %}
+    <a href="/wiki/graph?day={{ day }}" class="fb ghost small">查看当日图谱</a>
+    {% endif %}
+  </header>
+  <div class="review-entries">
+  {% for entry in entries %}{% set row = entry.row %}{% set page = entry.page %}{% set links = entry.links %}
+  <article class="review-entry">
+    <p class="meta review-meta"><time datetime="{{ entry.registered.isoformat() }}">{{ entry.registered.strftime('%H:%M') }}</time>
+      <span>{{ {'paper':'论文', 'article':'文章与网页', 'video':'视频', 'pdf':'PDF', 'text':'文本'}.get(entry.kind, '材料') }}</span>
+      {% if row.content_completeness in ('missing', 'abstract', 'partial') %}
+      <span>{{ {'missing':'缺少正文', 'abstract':'仅有摘要', 'partial':'部分正文'}[row.content_completeness] }}</span>
+      {% endif %}
+    </p>
+    <div class="review-entry-heading">
+      <h4>{{ material_title(links, row.title) }}</h4>
+      {% call material_more(links, row.title) %}
+        {% if row.content_completeness in ('missing', 'abstract', 'partial') %}<a href="{{ links.details }}#complete">补充正文或 PDF</a>{% endif %}
+      {% endcall %}
+    </div>
+    <div class="review-links">
+      {% if links.original %}<a href="{{ links.original }}" target="_blank" rel="noopener noreferrer">打开原文</a>{% endif %}
+      {% if links.saved != links.primary and row.content_completeness != 'missing' %}<a href="{{ links.saved }}">{{ '查看 PDF' if links.pdf else '查看已保存内容' }}</a>{% endif %}
+    </div>
+    {% if page or entry.references %}
+    <div class="review-knowledge">
+      {% if page %}
+        {% if page.meta.summary %}
+          <p class="meta">{{ 'AI 整理摘要' if page.meta.input_hash else '知识页摘要' }}{% if page.material_sync_status == 'review' or row.processing_status == 'pending' %}（待复核）{% endif %}
+            {% if page.meta.compilation_basis == 'user_notes_only' %} · 依据个人笔记{% endif %}</p>
+          <p class="review-summary">{{ page.meta.summary }}</p>
+        {% endif %}
+      {% endif %}
+      {% if entry.references %}
+        <p class="meta">引用此材料的知识页</p>
+        <ul class="review-references">{% for related in entry.references %}<li><a href="/wiki/page/{{ related.slug|urlencode }}">{{ related.title }}</a></li>{% endfor %}</ul>
+      {% endif %}
+    </div>
+    {% else %}
+      <p class="meta review-unsorted">暂无知识页</p>
+    {% endif %}
+  </article>
+  {% endfor %}
+  </div>
+</section>
+{% else %}
+<p class="empty panel">这一周没有已读登记。可以切换日期，或<a href="/?state=read">记录刚读完的材料</a>。</p>
+{% endfor %}
+{% endif %}
+{% endblock %}

@@ -1,0 +1,30 @@
+<h2>整理结果</h2>
+<div class="wiki-task-changes">
+  {% for label, slugs in [('新建知识页', task.result.created), ('更新知识页', task.result.updated)] %}
+  <section aria-label="{{ label }}">
+    <h3>{{ label }} <span class="meta">{{ slugs|length }}</span></h3>
+    {% if slugs %}<ul>{% for slug in slugs %}
+      <li><a href="/wiki/page/{{ slug|urlencode }}">{{ wiki_title(slug) }}</a></li>
+    {% endfor %}</ul>{% else %}<p class="meta">无</p>{% endif %}
+  </section>
+  {% endfor %}
+</div>
+{% if task.result.get('items') %}
+<h3>处理材料</h3>
+<ul class="wiki-task-items">
+  {% for item in task.result['items'] %}
+  <li>
+    <div class="wiki-task-item-title">
+      <a href="/item/{{ item.id }}">{{ item.title }}</a>
+      <span class="task-status" data-task-status="{{ 'done' if item.status in ('processed', 'cached') else item.status }}">{{ {'processed':'已整理','cached':'复用缓存（未调用模型）','failed':'失败','skipped':'未尝试'}.get(item.status, item.status) }}</span>
+    </div>
+    {% if item.error %}<p class="refresh">{{ item.error }}</p>{% endif %}
+    {% if item.changes and item.changes.summary %}<p class="meta">{{ item.changes.summary }}</p>{% endif %}
+    {% if item.rejected %}<details><summary>未采用的更改（{{ item.rejected|length }}）</summary>
+      <ul>{% for warning in item.rejected %}<li>{{ warning }}</li>{% endfor %}</ul>
+    </details>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+<p class="meta">已记录费用 ${{ "%.4f" | format(task.result.cost) }}{% if task.result.failures %} · 失败 {{ task.result.failures }} 条{% endif %}</p>

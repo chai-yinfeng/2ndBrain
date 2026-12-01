@@ -86,9 +86,9 @@ def summarize(conn: sqlite3.Connection, since: datetime | None) -> list[sqlite3.
                SUM(prompt_tokens) AS prompt_tokens,
                SUM(cache_hit_tokens) AS cache_hit_tokens,
                SUM(completion_tokens) AS completion_tokens,
-               SUM(cost_usd) AS cost_usd
+               SUM(cost_usd) AS cost_usd, backend
         FROM llm_calls {where}
-        GROUP BY stage, model
+        GROUP BY stage, model, backend
         ORDER BY stage, model
         """,
         params,

@@ -6,7 +6,8 @@
   const status = $("graph-status");
   const typeFilters = [...document.querySelectorAll(".f-type")];
   const kinds = {concept: "概念", entity: "实体", paper: "论文", article: "文章与网页", video: "视频", other: "其他资料"};
-  const knowledgeStatus = {recorded: "已登记阅读后的知识", draft: "机器草稿（未登记阅读）",
+  const knowledgeStatus = {recorded: "已登记阅读后的知识", curated: "已编入知识库",
+    draft: "机器草稿（未登记阅读）",
     legacy: "历史知识页（未记录登记状态）"};
   const labelFont = 12, labelGap = 5, labelMaxWidth = 144;
   const markerScale = zoom => Math.max(0.44, Math.min(1, zoom / 0.8));
@@ -42,6 +43,10 @@
         "underlay-shape": "ellipse", "underlay-padding": 5, "border-color": color("--accent")}},
       {selector: "edge.focus-edge", style: {width: 1.8,
         "line-color": color("--accent"), opacity: 0.86}},
+      {selector: "node[review_role = 'material']", style: {"border-color": color("--fg"),
+        "border-width": 3}},
+      {selector: "node[review_role = 'evidence']", style: {"border-color": color("--fg"),
+        "border-width": 2.5, "border-style": "dashed"}},
       {selector: "node:selected", style: {"underlay-opacity": 0.25,
         "font-weight": 600, "z-index": 10}}
     ];
@@ -55,7 +60,9 @@
     const neighbors = new Map(data.nodes.map(node => [node.id, new Set()]));
     const searchTerms = new Map(data.nodes.map(node => [node.id,
       [node.label, node.id, ...(node.aliases || [])].join(" ").toLocaleLowerCase()]));
-    const ranked = [...data.nodes].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+    const ranked = [...data.nodes].sort((a, b) =>
+      Number(Boolean(b.review_role)) - Number(Boolean(a.review_role))
+      || b.degree - a.degree || a.id.localeCompare(b.id));
     data.edges.forEach(edge => {
       neighbors.get(edge.source).add(edge.target);
       neighbors.get(edge.target).add(edge.source);
@@ -237,6 +244,8 @@
           cy.elements().difference(adjacent).addClass("dimmed");
           adjacent.nodes().not(node).addClass("one-hop");
           node.connectedEdges().addClass("focus-edge");
+        } else if (data.nodes.some(node => node.review_role && visible.has(node.id))) {
+          cy.nodes().not("[review_role]").addClass("dimmed");
         }
       });
       updateLabels();
@@ -278,6 +287,7 @@
       const scope = root === null ? "全局概览" : `局部中心：${records.get(root).label}`;
       status.textContent = `${scope} · ${visible.size} / ${records.size} 个节点 · ${edges} 条链接`;
       if (selected && !visible.has(selected)) status.textContent += " · 选中节点被当前范围或筛选隐藏";
+      status.title = status.textContent;
       $("graph-filter-empty").hidden = visible.size !== 0;
       $("graph-global").setAttribute("aria-pressed", String(root === null));
       $("graph-local").setAttribute("aria-pressed", String(root !== null && root === selected));
@@ -317,7 +327,12 @@
       for (const sid of sourceIds) {
         const link = document.createElement("a");
         link.className = "fb";
-        link.href = `/item/${encodeURIComponent(sid)}`;
+        const destination = node.source_links?.[sid];
+        link.href = destination?.href || `/item/${encodeURIComponent(sid)}`;
+        if (destination?.external) {
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
         link.textContent = (node.source_titles || {})[sid] || "来源材料";
         sources.append(link);
       }

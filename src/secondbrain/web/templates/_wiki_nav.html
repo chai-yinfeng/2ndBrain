@@ -1,0 +1,5 @@
+{% set graph_view = request.url.path == '/wiki/graph' %}
+<nav class="subnav" aria-label="知识库视图">
+  <a href="/wiki"{% if not graph_view %} aria-current="page"{% endif %}>知识页面</a>
+  <a href="/wiki/graph{% if include_drafts %}?drafts=1{% endif %}"{% if graph_view %} aria-current="page"{% endif %}>关系图谱</a>
+</nav>

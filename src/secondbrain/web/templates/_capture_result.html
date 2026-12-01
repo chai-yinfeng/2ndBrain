@@ -1,0 +1,50 @@
+<section class="capture-result" aria-label="添加结果"{% if task.running %} hx-get="/capture/result/{{ task.id }}?fragment=true" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+{% set item_id = result.capture_item_id %}
+{% if task.running %}
+  <p role="status">{{ '材料已保存，正在整理知识库…' if item_id and result.capture_organize else '正在保存材料…' }}</p>
+{% elif task.status == 'resolved' and result.resolved_by %}
+  <p><a href="/capture/result/{{ result.resolved_by }}">查看已选论文的添加结果</a></p>
+{% elif task.status == 'waiting' %}
+  <h2>选一下你要的论文</h2>
+  {% for candidate in result.candidates %}
+  <form class="capture-candidate" action="/quick-capture/papers/{{ task.id }}/choose" method="post">
+    <input type="hidden" name="candidate_id" value="{{ candidate.id }}">
+    <h3>{{ candidate.title }}</h3>
+    <p class="meta">{{ candidate.authors|join('、') }} {{ candidate.year or '' }} {{ candidate.venue or '' }} {{ candidate.version or '' }}</p>
+    <button class="fb" type="submit">选这篇</button>
+  </form>
+  {% endfor %}
+{% elif item_id %}
+  <h2>{{ '已整理' if result.capture_ai == 'done' else '已保存' }}</h2>
+  <div class="toolbar">
+    <a class="fb" href="/item/{{ item_id }}">查看材料</a>
+    {% if result.capture_read %}<a href="/wiki/reading-review">回顾已读</a>
+    {% elif result.capture_state == 'later' %}<a href="/later">查看待读</a>
+    {% else %}
+    <form action="/item/{{ item_id }}/reading" method="post">
+      <button class="fb" type="submit" name="state" value="read">标为已读</button>
+    </form>
+    {% endif %}
+  </div>
+  {% if changes.summary %}<p>{{ changes.summary }}</p>{% endif %}
+  {% include "_wiki_changes.html" %}
+  {% if result.ingest and result.ingest.cached %}<p class="meta">已复用之前的整理结果。</p>{% endif %}
+  {% if result.capture_completeness in ('missing', 'abstract', 'partial') %}
+  <p>{{ '只取得部分正文。' if result.capture_completeness == 'partial' else '目前只有链接或摘要。' }} <a href="/item/{{ item_id }}#complete">补充正文或 PDF</a></p>
+  {% endif %}
+  {% if result.capture_ai in ('failed', 'pending') %}
+  <p class="refresh">整理未完成，材料已保留。</p>
+  <p><a href="/item/{{ item_id }}?organize=1#wiki-organize">重新整理</a></p>
+  {% endif %}
+{% else %}
+  <p class="refresh">{{ result.message or ((result.results[0].message if result.results else '') or '这次没能保存材料。') }}</p>
+  <a href="/">返回添加</a>
+{% endif %}
+{% if task.error or (result.ingest and result.ingest.errors) %}
+<details><summary>查看原因</summary>
+  {% if task.error %}<p>{{ task.error }}</p>{% endif %}
+  {% if result.ingest %}{% for error in result.ingest.errors %}<p>{{ error }}</p>{% endfor %}{% endif %}
+</details>
+{% endif %}
+<p class="meta"><a class="task-detail-link" href="/task-history/{{ task.id }}">查看任务详情</a></p>
+</section>

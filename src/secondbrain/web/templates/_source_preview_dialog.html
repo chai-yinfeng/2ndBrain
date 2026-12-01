@@ -2,12 +2,12 @@
   <header class="source-dialog-header">
     <h2 id="preview-title-{{ source.id }}">{{ source.name or source.id }} · 预览选文</h2>
     <div class="page-actions">
-      <span id="preview-loading-{{ source.id }}" class="htmx-indicator meta" role="status">正在获取…</span>
       {% if can_edit %}<button class="fb small" type="button" data-dialog-open="settings-{{ source.id }}" aria-haspopup="dialog" aria-controls="settings-{{ source.id }}">来源设置</button>{% endif %}
       <button class="fb icon-button" type="button" data-dialog-close aria-label="关闭预览">×</button>
     </div>
   </header>
   <div class="source-dialog-body">
+    <span id="preview-loading-{{ source.id }}" class="htmx-indicator meta" role="status">正在获取…</span>
     <div data-source-task-host aria-live="polite"></div>
     <div id="peek-{{ source.id }}" class="source-peek"></div>
   </div>

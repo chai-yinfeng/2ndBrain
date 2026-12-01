@@ -346,6 +346,20 @@ MIGRATIONS: list[str] = [
         created_at TEXT NOT NULL
     );
     """,
+    # v16：保留最近一次实际整理的摘要、知识页变动及正文摘录。
+    "ALTER TABLE wiki_ingests ADD COLUMN changes_json TEXT;",
+    # v17：保留每次实际整理，供按知识变动日期回顾。
+    """
+    CREATE TABLE wiki_ingest_history (
+        id INTEGER PRIMARY KEY,
+        item_id INTEGER NOT NULL REFERENCES items(id),
+        ts TEXT NOT NULL,
+        changes_json TEXT NOT NULL
+    );
+    CREATE INDEX idx_wiki_ingest_history_ts ON wiki_ingest_history(ts);
+    INSERT INTO wiki_ingest_history (item_id, ts, changes_json)
+        SELECT item_id, ts, changes_json FROM wiki_ingests WHERE changes_json IS NOT NULL;
+    """,
 ]
 
 # 文章反馈（ADR 0013）：反馈类型 → 按钮文字（顺序即页面上的按钮顺序）。
@@ -388,18 +402,77 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     path = path or db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    migrate(conn)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        migrate(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
+_SQL_PREFIX = re.compile(r"(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*", re.S)
+_MIGRATION_VERBS = {"ALTER", "CREATE", "DELETE", "DROP", "INSERT", "REPLACE", "UPDATE", "WITH"}
+
+
+def _run_migration(conn: sqlite3.Connection, number: int, script: str) -> None:
+    if number == 10:
+        # 历史 v10 可独立执行，保留已发布脚本；运行器接管其事务及外键开关。
+        prefix = "PRAGMA foreign_keys = OFF;\n    BEGIN;"
+        suffix = "COMMIT;\n    PRAGMA foreign_keys = ON;"
+        script = script.strip()
+        if not script.startswith(prefix) or not script.endswith(suffix):
+            raise sqlite3.DatabaseError("无法识别 v10 历史迁移的事务边界")
+        script = script[len(prefix) : -len(suffix)]
+
+    # executescript 会先隐式提交已有事务；用 SQLite 的语句边界识别器逐条执行，
+    # 从而支持引号中的分号与多语句 trigger，又不允许脚本提前结束外层事务。
+    start = 0
+    for match in re.finditer(";", script):
+        end = match.end()
+        statement = script[start:end]
+        if not sqlite3.complete_statement(statement):
+            continue
+        start = end
+        body = statement[_SQL_PREFIX.match(statement).end() :]
+        if body == ";":
+            continue
+        verb = re.match(r"[A-Za-z]+", body)
+        if verb is None or verb[0].upper() not in _MIGRATION_VERBS:
+            raise sqlite3.DatabaseError(f"迁移 v{number} 包含不支持的 SQL 语句")
+        conn.execute(statement)
+    if script[start:][_SQL_PREFIX.match(script[start:]).end() :]:
+        raise sqlite3.DatabaseError(f"迁移 v{number} 包含不完整的 SQL 语句")
+
+
 def migrate(conn: sqlite3.Connection) -> None:
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    for number, script in enumerate(MIGRATIONS[version:], start=version + 1):
-        conn.executescript(script)
-        conn.execute(f"PRAGMA user_version = {number}")
-        conn.commit()
+    if conn.in_transaction:
+        raise sqlite3.ProgrammingError("不能在已有事务中迁移数据库")
+    if conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS):
+        return  # 已升级库的普通读取不争夺写锁；实际迁移仍在锁内重读版本。
+    foreign_keys = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    # v10 重建被引用的表，必须在事务开始前关外键；提交前显式检查全部外键。
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if not 0 <= version <= len(MIGRATIONS):
+            raise sqlite3.DatabaseError(
+                f"不支持的数据库 schema v{version}（当前最高 v{len(MIGRATIONS)}）"
+            )
+        for number, script in enumerate(MIGRATIONS[version:], start=version + 1):
+            _run_migration(conn, number, script)
+            conn.execute(f"PRAGMA user_version = {number}")
+        if version < len(MIGRATIONS) and conn.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.IntegrityError("迁移后的数据库有外键不一致")
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute(f"PRAGMA foreign_keys = {foreign_keys}")
 
 
 def upsert_sources(conn: sqlite3.Connection, sources: list[SourceConfig]) -> None:
@@ -955,7 +1028,7 @@ def item_exists(conn: sqlite3.Connection, item_id: int) -> bool:
 def reading_list_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """用户显式维护的清单；订阅、抓取和偏好状态不决定成员资格。"""
     return conn.execute(
-        """SELECT i.id, i.title, i.url, i.source_id, r.added_at,
+        """SELECT i.id, i.title, i.url, i.source_id, i.resource_path, r.added_at,
                   length(COALESCE(NULLIF(i.original_text, ''), i.content)) AS content_len,
                   i.reading_state, i.processing_status
            FROM reading_list r JOIN items i ON i.id = r.item_id
@@ -1108,6 +1181,27 @@ def item_detail(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
     ).fetchone()
 
 
+def reading_review_items(
+    conn: sqlite3.Connection, start: datetime, end: datetime
+) -> list[sqlite3.Row]:
+    """Current read registrations in a half-open period, excluding trash and aliases."""
+    return conn.execute(
+        """
+        SELECT i.id, i.title, i.url, i.read_at, i.source_id, s.type AS source_type,
+               i.doi, i.arxiv_id, i.extract_method, i.content_completeness,
+               i.processing_status, i.resource_path
+        FROM items i
+        LEFT JOIN material_lifecycle m ON m.item_id = i.id
+        LEFT JOIN sources s ON s.id = i.source_id
+        WHERE i.reading_state = 'read' AND i.read_at >= ? AND i.read_at < ?
+          AND COALESCE(m.trashed, 0) = 0
+          AND i.id NOT IN (SELECT alias_id FROM material_aliases)
+        ORDER BY i.read_at DESC, i.id DESC
+        """,
+        (format_time(start), format_time(end)),
+    ).fetchall()
+
+
 def item_assessment(conn: sqlite3.Connection, item_id: int, stage: str) -> dict | None:
     row = conn.execute(
         "SELECT data, score, model FROM assessments WHERE item_id = ? AND stage = ?"
@@ -1129,12 +1223,70 @@ def ingested_ids(conn: sqlite3.Connection) -> set[int]:
     )}
 
 
-def record_ingest(conn: sqlite3.Connection, item_id: int, pages: list[str], ts: datetime) -> None:
+def record_ingest(
+    conn: sqlite3.Connection, item_id: int, pages: list[str], ts: datetime,
+    *, changes: dict | None = None,
+) -> None:
     require_canonical(conn, item_id)
+    stamp = format_time(ts)
+    change_data = json.dumps(changes, ensure_ascii=False) if changes else None
     conn.execute(
-        "INSERT OR REPLACE INTO wiki_ingests (item_id, ts, pages) VALUES (?, ?, ?)",
-        (item_id, format_time(ts), json.dumps(pages, ensure_ascii=False)),
+        "INSERT OR REPLACE INTO wiki_ingests (item_id, ts, pages, changes_json)"
+        " VALUES (?, ?, ?, ?)",
+        (item_id, stamp, json.dumps(pages, ensure_ascii=False), change_data),
     )
+    if change_data is not None:
+        conn.execute(
+            "INSERT INTO wiki_ingest_history (item_id, ts, changes_json) VALUES (?, ?, ?)",
+            (item_id, stamp, change_data),
+        )
+
+
+def wiki_ingests_between(
+    conn: sqlite3.Connection, start: datetime, end: datetime
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT w.item_id, w.ts, w.changes_json, i.title, i.url, i.resource_path
+        FROM wiki_ingest_history w JOIN items i ON i.id = w.item_id
+        LEFT JOIN material_lifecycle m ON m.item_id = i.id
+        WHERE w.ts >= ? AND w.ts < ? AND i.reading_state = 'read'
+          AND COALESCE(m.trashed, 0) = 0
+          AND w.item_id NOT IN (SELECT alias_id FROM material_aliases)
+        ORDER BY w.ts DESC, w.id DESC
+        """,
+        (format_time(start), format_time(end)),
+    ).fetchall()
+
+
+def active_material_refs(conn: sqlite3.Connection, item_ids: set[int]) -> list[sqlite3.Row]:
+    if not item_ids:
+        return []
+    return conn.execute(
+        """
+        SELECT i.id, i.title, i.url, i.resource_path, i.read_at FROM items i
+        LEFT JOIN material_lifecycle m ON m.item_id = i.id
+        WHERE i.id IN (SELECT value FROM json_each(?))
+          AND COALESCE(m.trashed, 0) = 0
+          AND i.id NOT IN (SELECT alias_id FROM material_aliases)
+        ORDER BY i.read_at DESC, i.id DESC
+        """,
+        (json.dumps(sorted(item_ids)),),
+    ).fetchall()
+
+
+def recent_ingests(conn: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT i.id, i.title, w.pages, w.changes_json FROM wiki_ingests w
+        JOIN items i ON i.id = w.item_id
+        LEFT JOIN material_lifecycle m ON m.item_id = i.id
+        WHERE COALESCE(m.trashed, 0) = 0
+          AND i.id NOT IN (SELECT alias_id FROM material_aliases)
+        ORDER BY w.ts DESC, i.id DESC LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
 
 
 def gained_item_ids(conn: sqlite3.Connection) -> list[int]:

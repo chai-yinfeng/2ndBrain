@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}{{ item.title }} · 已保存内容{% endblock %}
+{% block content %}
+<article class="saved-material" id="original">
+  <header class="page-header">
+    <div><h1>{{ item.title }}</h1><p class="meta">已保存内容{% if item.content_completeness in ('abstract', 'partial') %} · {{ '仅摘要' if item.content_completeness == 'abstract' else '部分正文' }}{% endif %}</p></div>
+    <div class="page-actions">
+      {% if links.original %}<a class="fb" href="{{ links.original }}" target="_blank" rel="noopener noreferrer">打开原文</a>{% endif %}
+      <a class="fb" href="{{ links.details }}">材料详情</a>
+    </div>
+  </header>
+  {% if item.original_text or item.content %}
+  <pre class="original-content">{{ item.original_text or item.content }}</pre>
+  {% else %}
+  <p class="empty panel">没有已保存的正文。</p>
+  {% endif %}
+</article>
+{% endblock %}

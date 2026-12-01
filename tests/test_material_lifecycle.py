@@ -253,8 +253,11 @@ def test_legacy_migration_defaults_active_and_readonly_preview_does_not_migrate(
     db.add_to_reading_list(conn, item_id, NOW)
     before = snapshot(conn)
     # 构造生命周期引入前的 v13 库；不用当前写入口操作缺少新表的旧 schema。
-    for table in ("material_merges", "material_aliases", "material_lifecycle"):
+    for table in (
+        "wiki_ingest_history", "material_merges", "material_aliases", "material_lifecycle",
+    ):
         conn.execute(f"DROP TABLE {table}")
+    conn.execute("ALTER TABLE wiki_ingests DROP COLUMN changes_json")
     conn.execute("PRAGMA user_version = 13")
     conn.commit()
     conn.close()

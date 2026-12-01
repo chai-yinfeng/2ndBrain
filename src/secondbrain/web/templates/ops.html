@@ -5,7 +5,7 @@
   <div><p class="eyebrow">工作区</p><h1>设置与管理</h1><p class="meta">配置服务、查看用量和运行任务。每项修改由你主动确认。</p></div>
   <div class="page-actions"><a class="fb" href="/profile">学习偏好</a></div>
 </header>
-<nav class="subnav" aria-label="设置分区"><a href="#settings">配置</a><a href="#usage">用量</a><a href="#run">运行</a><a href="#assistance">辅助入口</a></nav>
+<nav class="subnav" aria-label="设置分区"><a href="#settings">配置</a><a href="#chatgpt">ChatGPT 套餐</a><a href="#usage">用量</a><a href="#run">运行</a><a href="#assistance">辅助入口</a></nav>
 
 
 <section class="panel form-panel" id="settings">
@@ -53,6 +53,7 @@
   <p class="meta">cheap 用于 L1 粗筛与分块提要，strong 用于 L2、深度速读、补前置、wiki ingest、profile 提案；选项来自价格表。只把与 settings.example.yaml 不同的键写入 config/settings.yaml，保存后下一次请求 / 运行立即生效（有运行在进行时对下次运行生效）。</p>
   <div id="models-result"></div>
 </section>
+{% include "_chatgpt_settings.html" %}
 <section class="panel" id="usage">
   <h2>LLM 用量</h2>
   {% for label, rows, cost in (("今天", today_rows, today_cost), ("近 7 天", week_rows, week_cost)) %}
@@ -62,7 +63,7 @@
   <table class="scores">
     <tr><th>阶段</th><th>模型</th><th>调用</th><th>prompt</th><th>cache hit</th><th>completion</th><th>费用</th></tr>
     {% for r in rows %}
-    <tr><td>{{ r.stage }}</td><td>{{ r.model }}</td><td>{{ r.calls }}</td><td>{{ r.prompt_tokens }}</td><td>{{ r.cache_hit_tokens }}</td><td>{{ r.completion_tokens }}</td><td>${{ "%.4f" | format(r.cost_usd) }}</td></tr>
+    <tr><td>{{ r.stage }}</td><td>{{ r.model }}</td><td>{{ r.calls }}</td><td>{{ r.prompt_tokens }}</td><td>{{ r.cache_hit_tokens }}</td><td>{{ r.completion_tokens }}</td><td>{% if r.backend == 'chatgpt' %}ChatGPT 套餐{% else %}${{ "%.4f" | format(r.cost_usd) }}{% endif %}</td></tr>
     {% endfor %}
   </table>
   </div>
@@ -86,6 +87,9 @@
 <section class="panel form-panel" id="schedule" data-mode="{{ 'auto' if sched.installed else 'manual' }}">
   <h2>定时运行</h2>
   {% if sched.installed %}
+    {% if sched.data_dir %}<p class="meta">定时任务的数据目录：<code>{{ sched.data_dir }}</code></p>{% endif %}
+    {% if sched.workspace_matches is sameas false %}<p class="refresh" role="status">此定时任务的数据目录与当前工作区不同或无法确认；不会在这里显示其他工作区的运行结果。</p>{% endif %}
+    {% if sched.workspace_matches and sched.last_result %}<p class="meta">最近定时运行：{{ {'success':'成功','partial':'部分完成','empty':'无内容','locked':'已有任务运行','failed':'失败'}.get(sched.last_result.status, '状态未知') }} · {{ sched.last_result.at }}</p>{% endif %}
     <p>当前：<b>每天 {{ sched.at.strftime("%H:%M") if sched.at else "（时间无法解析）" }} 自动运行</b> · LaunchAgent {{ "已加载" if sched.loaded else "未加载" }}</p>
     <button type="button" class="fb" hx-post="/ops/schedule/uninstall" hx-target="#schedule-result" hx-confirm="改为手动：卸载每日自动运行（launchctl unload，并删除 plist）？">改为手动</button>
     <span class="meta">之后在首页点「开始今日过滤」手动运行；有运行在进行时会拒绝，避免终止它。</span>
@@ -106,7 +110,8 @@
   <div class="compact-list">
     <div class="list-row"><div class="row-main"><h3><a href="/sources">信源配置</a></h3><p class="meta">手动关注、停用与删除信源；trust 手动设置。反馈影响 AI 判断，不调整信源（ADR 0018）。</p></div></div>
     <div class="list-row"><div class="row-main"><h3><a href="/profile">学习偏好与画像</a></h3><p class="meta">根据近期反馈生成修改提案（strong 模型，约几美分），确认后才写入并自动备份。</p></div></div>
-    <div class="list-row"><div class="row-main"><h3>材料与推荐记录</h3><p class="meta"><a href="/materials">材料存档</a> · <a href="/recommendations">旧推荐结果</a> · <a href="/history">推荐历史</a></p></div></div>
+    <div class="list-row"><div class="row-main"><h3>材料与知识库</h3><p class="meta"><a href="/materials">材料存档</a> · <a href="/add">批量或高级导入</a> · <a href="/wiki?manage=1">管理知识页</a> · <a href="/wiki/sync">同步知识库</a></p></div></div>
+    <div class="list-row"><div class="row-main"><h3>运行与推荐记录</h3><p class="meta"><a href="/task-history">任务记录</a> · <a href="/recommendations">推荐结果</a> · <a href="/history">推荐历史</a></p></div></div>
   </div>
   {% if sources_error %}<p class="refresh" role="alert">{{ sources_error }}</p>{% endif %}
 </section>

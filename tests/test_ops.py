@@ -1,5 +1,6 @@
 """M7：运维（ADR 0013）——run 锁、后台任务、/ops、首页"编进 wiki"、/wiki 体检。全部离线。"""
 
+import re
 import shutil
 import subprocess
 import sys
@@ -136,10 +137,13 @@ def test_web_run_task(env):
 
     resp = client.post("/tasks/run")
     assert resp.status_code == 200 and 'id="task-run"' in resp.text
-    wait(client.app.state.tasks.get("run"))
+    task = client.app.state.tasks.get("run")
+    wait(task)
     status = client.get("/tasks/run").text
     assert 'data-task-status="done"' in status and "hx-trigger" not in status  # 结束后停止轮询
-    assert "LLM 后端：fake" in status and "估算费用" in status
+    assert "运行日志" not in status and "估算费用" in status
+    detail = client.get(f"/task-history/{task.id}").text
+    assert "LLM 后端：fake" in detail and detail.count("<summary>运行日志") == 1
     assert client.get("/tasks/nope").status_code == 404
 
 
@@ -203,14 +207,17 @@ def test_registered_pending_materials_compile_in_background(env):
     item = _gained_item(1, "PagedAttention explained")
     _seed_digest(item)
     client = TestClient(create_app())
-    page = client.get("/wiki").text
-    assert f'href="/item/{item}#register-read"' in page
-    client.post("/tasks/wiki_ingest")
+    page = client.get("/wiki?manage=1").text
+    assert f'href="/item/{item}"' in page and 'name="item_ids"' in page
+    preview = client.post("/tasks/wiki_ingest", data={"item_ids": item})
+    token = re.search(r'name="token" value="([^"]+)"', preview.text).group(1)
+    assert client.app.state.tasks.get("wiki_ingest") is None
+    client.post("/tasks/wiki_ingest", data={"token": token, "confirm": "yes"})
     wait(client.app.state.tasks.get("wiki_ingest"))
     status = client.get("/tasks/wiki_ingest").text
     assert 'data-task-status="done"' in status
     assert f'<a href="/wiki/page/material-{item}">' in status
-    assert '<a href="/wiki/page/kv-cache">' in status and "估算费用" in status
+    assert '<a href="/wiki/page/kv-cache">' in status and "已记录费用" in status
     conn = db.connect()
     assert db.item_detail(conn, item)["processing_status"] == "processed"
     conn.close()
@@ -268,7 +275,7 @@ def test_wiki_lint_button(env):
     wiki = open_wiki(config.wiki_dir(), config.raw_dir())
     wiki.save_page(Page("a", new_meta("A", "concept", datetime.now().date()), "# A\n\n[[ghost]]"))
     client = TestClient(create_app())
-    page = client.get("/wiki").text
+    page = client.get("/wiki?manage=1").text
     assert 'hx-post="/wiki/lint"' in page
     result = client.post("/wiki/lint").text
     assert "断链（指向不存在的页面）" in result and "[[a]] → ghost" in result

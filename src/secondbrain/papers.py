@@ -613,7 +613,7 @@ def _reuse_candidate(candidate, conn):
     }, []
 
 
-def _import(session, candidate, conn, client, fs, echo, ingest):
+def _import(session, candidate, conn, client, fs, echo, ingest, *, queue):
     errors = list(session["errors"])
     try:
         fetched, provenance, fetch_errors = (
@@ -624,7 +624,8 @@ def _import(session, candidate, conn, client, fs, echo, ingest):
         item.provenance.update({"search_id": session["id"], "query": session["query"],
                                 "candidate": candidate, **provenance})
         material_id, created, improved = db.persist_material(conn, item, datetime.now(UTC))
-        db.add_to_reading_list(conn, material_id)
+        if queue:
+            db.add_to_reading_list(conn, material_id)
         conn.commit()
     except (ValueError, ops.ManualFetchError, FetchError) as exc:
         conn.rollback()
@@ -659,7 +660,7 @@ def _import(session, candidate, conn, client, fs, echo, ingest):
     return _save_result(conn, result)
 
 
-def import_by_name(query: str, echo, *, ingest=False, client=None) -> dict:
+def import_by_name(query: str, echo, *, ingest=False, client=None, queue=True) -> dict:
     """完整标题或标题+作者/年份/会议。歧义时仅保存候选，不抓正文或调用 LLM。"""
     if not isinstance(query, str) or not query.strip() or len(query) > 1000:
         raise ValueError("请输入 1–1000 字符的论文名或名称 + 作者/年份/会议描述")
@@ -696,7 +697,7 @@ def import_by_name(query: str, echo, *, ingest=False, client=None) -> dict:
                 selected = exact[0]
                 if selected["authors"] and (selected["doi"] or selected["arxiv_id"] or
                                              selected["provider"] in ("openalex", "usenix")):
-                    return _import(session, selected, conn, public, fs, echo, ingest)
+                    return _import(session, selected, conn, public, fs, echo, ingest, queue=queue)
             result = _result(session, "ambiguous", "存在多个候选或身份尚不明确，请选择论文候选")
         echo(result["message"])
         return _save_result(conn, result)
@@ -706,7 +707,9 @@ def import_by_name(query: str, echo, *, ingest=False, client=None) -> dict:
             raw.close()
 
 
-def choose_candidate(search_id: str, candidate_id: str, echo, *, ingest=False, client=None) -> dict:
+def choose_candidate(
+    search_id: str, candidate_id: str, echo, *, ingest=False, client=None, queue=True
+) -> dict:
     """只接收已保存的 ID，不重跑检索，也不接受客户端提供的候选 URL。"""
     if not isinstance(search_id, str) or not isinstance(candidate_id, str):
         raise ValueError("检索与候选 ID 无效")
@@ -728,7 +731,7 @@ def choose_candidate(search_id: str, candidate_id: str, echo, *, ingest=False, c
         _, _, fs = ops._settings()
         raw = client if client is not None else HttpClient(fs)
         public = PublicClient(raw)
-        return _import(session, candidate, conn, public, fs, echo, ingest)
+        return _import(session, candidate, conn, public, fs, echo, ingest, queue=queue)
     finally:
         conn.close()
         if own and raw is not None:

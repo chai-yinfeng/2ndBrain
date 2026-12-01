@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_material_links.html" import material_title %}
 {% block title %}{{ page.title }} · Wiki{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="{{ static_asset('wiki_graph.css') }}">
@@ -39,7 +40,7 @@
     </div>
     <aside class="wiki-page-sidebar">
       <section class="panel"><h2>分类</h2><form method="post" action="/wiki/category" class="add-form"><input type="hidden" name="slug" value="{{ page.slug }}"><label class="sr-only" for="page-kind">知识类别</label><select id="page-kind" name="kind">{% for key, label in knowledge_kinds.items() %}<option value="{{ key }}" {% if key == page_kind %}selected{% endif %}>{{ label }}</option>{% endfor %}</select><button class="fb small" type="submit">保存类别</button><p class="help">只改分类，不移动文件或重写正文。</p></form></section>
-      <section class="panel"><h2>来源材料</h2>{% if source_links %}<ul class="wiki-link-list">{% for source in source_links %}<li><a href="/item/{{ source.id }}">{{ source.title }}</a></li>{% endfor %}</ul>{% else %}<p class="empty">未记录来源材料。</p>{% endif %}</section>
+      <section class="panel"><h2>来源材料</h2>{% if source_links %}<ul class="wiki-link-list">{% for source in source_links %}<li>{{ material_title(source.links, source.title) }}</li>{% endfor %}</ul>{% else %}<p class="empty">未记录来源材料。</p>{% endif %}</section>
       <details class="panel"><summary>高级页面信息</summary><dl class="wiki-facts"><dt>路径</dt><dd class="wiki-stable-path">{{ page.slug }}</dd><dt>别名</dt><dd>{{ page.aliases|join("、") or "暂无别名" }}</dd></dl></details>
       {% if not page.meta.get('trashed') %}<form method="post" action="/wiki/manage"><input type="hidden" name="slugs" value="{{ page.slug }}"><button class="fb" name="action" value="trash" type="submit">回收知识页…</button></form>{% endif %}
     </aside>

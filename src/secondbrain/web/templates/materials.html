@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_material_links.html" import material_title, material_more %}
 {% block title %}材料存档 · Second Brain{% endblock %}
 {% block content %}
 <header class="page-header">
@@ -24,14 +25,18 @@
   <label class="choice"><input type="checkbox" data-select-materials disabled>全选本页</label><span class="meta" id="material-selection" role="status" aria-live="polite">选择材料后批量处理</span>
 </div>
 <div class="compact-list material-list">
-{% for row in rows %}
+{% for row in rows %}{% set links = destinations[row.id] %}
 <article class="list-row" data-item-id="{{ row.id }}">
   <label class="material-select"><input type="checkbox" name="item_ids" value="{{ row.id }}" form="material-actions" aria-label="选择 {{ row.title }}"></label>
   <div class="row-main">
-    <h2><a href="/item/{{ row.id }}">{{ row.title }}</a><span class="tag reading-state" data-reading-state="{{ row.reading_state }}">{{ {"unread":"未读","reading":"阅读中","read":"已读"}.get(row.reading_state, row.reading_state) }}</span>{% if row.is_trashed %}<span class="tag warn">已回收</span>{% elif row.is_hidden %}<span class="tag">已隐藏</span>{% endif %}</h2>
+    <h2>{% if row.is_trashed %}<a href="{{ links.details }}">{{ row.title }}</a>{% else %}{{ material_title(links, row.title) }}{% endif %}<span class="tag reading-state" data-reading-state="{{ row.reading_state }}">{{ {"unread":"未读","reading":"阅读中","read":"已读"}.get(row.reading_state, row.reading_state) }}</span>{% if row.is_trashed %}<span class="tag warn">已回收</span>{% elif row.is_hidden %}<span class="tag">已隐藏</span>{% endif %}</h2>
     <p class="meta"><span class="tag">{{ {"paper":"论文","document":"文档","blog":"博客","video":"视频"}.get(material_forms[row.id], "材料") }}</span> <span title="{{ row.author or '' }}">{{ (row.author or "作者未知")|truncate(100, false, "…") }}</span>{% if bibliographies[row.id].get("year") %} · {{ bibliographies[row.id].year }}{% endif %} · {{ {"pending":"未整理/待整理","processed":"已整理"}.get(row.processing_status, row.processing_status) }} · {{ {"full":"全文","partial":"正文不完整","abstract":"仅摘要","missing":"无正文/仅引用"}.get(row.content_completeness, row.content_completeness) }}</p>
   </div>
-  {% if not row.is_trashed %}<div class="row-actions"><form method="post" action="/reading/{{ row.id }}/add"><button class="fb small" type="submit">加入阅读列表</button></form></div>{% endif %}
+  {% if not row.is_trashed %}<div class="row-actions">
+    {% if links.original %}<a class="fb ghost small" href="{{ links.original }}" target="_blank" rel="noopener noreferrer">打开原文</a>{% endif %}
+    {% if row.reading_state != 'read' %}{% with item_id=row.id, return_to="materials" %}{% include "_mark_read.html" %}{% endwith %}{% endif %}
+    {{ material_more(links, row.title) }}
+  </div>{% endif %}
 </article>
 {% else %}<p class="empty">没有符合条件的材料。隐藏或回收的内容可通过“显示范围”找回。</p>{% endfor %}
 </div>

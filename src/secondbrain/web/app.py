@@ -17,7 +17,8 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from typing import Literal
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import (
@@ -35,6 +36,7 @@ from pydantic import ValidationError
 from secondbrain import __version__, config, db, ops, schedule, sources_file
 from secondbrain.extract.transcript import key_point_link
 from secondbrain.llm.base import LLMError, Usage, make_backend
+from secondbrain.llm.chatgpt_auth import Accounts, Login
 from secondbrain.llm.usage import full_price, is_peak, record_call, summarize
 from secondbrain.models import FetchSettings, FilterSettings, SourceConfig
 from secondbrain.net import FetchError, HttpClient
@@ -59,7 +61,7 @@ from secondbrain.wiki.graph import build_graph, page_connections
 from secondbrain.wiki.ingest import pending_items
 from secondbrain.wiki.lint import lint, report_sections
 from secondbrain.wiki.management import KIND_TITLES, manage_pages, removal_impact, set_kind
-from secondbrain.wiki.store import Wiki, WikiError, open_wiki
+from secondbrain.wiki.store import Page, Wiki, WikiError, open_wiki
 
 WEB_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = WEB_DIR / "templates"
@@ -99,6 +101,33 @@ def _wiki_title(context, slug: str) -> str:
     return request.state.wiki_titles.get(slug, "知识页")
 
 
+def _task_materials(task: Task) -> list[dict]:
+    result = task.result
+    materials = {}
+    for item in result.get("results") or []:
+        if item_id := item.get("item_id"):
+            materials[item_id] = item.get("title") or ""
+    for item in (result.get("items") or []) + ((result.get("ingest") or {}).get("items") or []):
+        if item_id := item.get("id"):
+            materials[item_id] = item.get("title") or ""
+    item_id = result.get("capture_item_id") or result.get("material_id") or result.get("item_id")
+    if item_id:
+        materials.setdefault(item_id, (result.get("selected") or {}).get("title", ""))
+    if match := re.fullmatch(r"(?:wiki|read|summary)-(\d+)", task.kind):
+        materials.setdefault(int(match[1]), "")
+    return [{"id": item_id, "title": title} for item_id, title in materials.items()]
+
+
+def _task_category(kind: str) -> str:
+    if kind.startswith(("paper-", "capture-")) or kind == "manual_add":
+        return "导入材料"
+    if kind.startswith(("wiki", "read-", "rewrite-")):
+        return "知识整理"
+    if kind.startswith("source-") or kind == "sources-repair":
+        return "信源维护"
+    return {"run": "推荐", "summary": "速读"}.get(kind.split("-", 1)[0], "后台任务")
+
+
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
 templates.env.globals.update(
     feedback_kinds=db.FEEDBACK_KINDS,
@@ -109,6 +138,12 @@ templates.env.globals.update(
     version=__version__,
     static_asset=_static_asset,
     wiki_title=_wiki_title,
+    task_category=_task_category,
+    task_materials=_task_materials,
+    task_status_titles={
+        "running": "运行中", "waiting": "等待选择", "resolved": "已选择", "not_found": "未找到",
+        "done": "完成", "partial": "部分完成", "failed": "失败", "interrupted": "已中断",
+    },
 )
 
 
@@ -181,7 +216,10 @@ def _source_links(page, conn: sqlite3.Connection) -> list[dict]:
     for item_id in dict.fromkeys(ids):
         row = db.item_detail(conn, int(item_id))
         if row is not None:
-            result.append({"id": item_id, "title": row["title"]})
+            result.append({
+                "id": item_id, "title": row["title"],
+                "links": _material_destinations(item_id, row["url"], row["resource_path"]),
+            })
     return result
 
 
@@ -191,10 +229,172 @@ def _graph_data(wiki: Wiki, *, include_drafts: bool = False) -> dict:
         for node in graph["nodes"]:
             page = wiki.pages[node["id"]]
             node["type"] = _page_kind(page, conn)
-            node["source_titles"] = {
-                source["id"]: source["title"] for source in _source_links(page, conn)
+            sources = _source_links(page, conn)
+            node["source_titles"] = {source["id"]: source["title"] for source in sources}
+            node["source_links"] = {
+                source["id"]: {"href": source["links"]["primary"],
+                               "external": source["links"]["external"]}
+                for source in sources
             }
     return graph
+
+
+def _review_rows(start: date, days: int) -> list[sqlite3.Row]:
+    if not 2 <= start.year <= 9998:
+        raise HTTPException(422, "日期超出回顾范围")
+    # Convert each local midnight separately so weeks crossing DST use the correct bounds.
+    midnight = datetime.min.time()
+    with _conn() as conn:
+        return db.reading_review_items(
+            conn, datetime.combine(start, midnight),
+            datetime.combine(start + timedelta(days=days), midnight),
+        )
+
+
+def _review_material_page(wiki: Wiki, item_id: int):
+    try:
+        page = wiki.material_page(item_id)
+    except WikiError:
+        # External edits can leave conflicting pages. The reading record is still valid.
+        return None
+    return page if page and page.is_visible else None
+
+
+def _visible_changes(wiki: Wiki, changes: dict) -> list[dict]:
+    pages = []
+    for change in changes.get("pages", []):
+        page = wiki.pages.get(change["slug"]) or wiki.find(change["slug"])
+        if page and page.is_visible:
+            pages.append({**change, "slug": page.slug, "title": page.title})
+    return pages
+
+
+def _topic_pages(wiki: Wiki) -> Iterator[Page]:
+    return (
+        page for page in wiki.pages.values()
+        if page.is_visible and page.kind in {"concept", "entity"}
+    )
+
+
+def _material_destinations(
+    item_id: int, url: str | None, resource: str | None, page: Page | None = None,
+) -> dict:
+    original = safe_url(url)
+    details = f"/item/{item_id}"
+    pdf = f"/vault/{quote(resource)}" if resource and resource.lower().endswith(".pdf") else None
+    saved = pdf or f"{details}?original=1"
+    knowledge = f"/wiki/page/{quote(page.slug)}" if page else None
+    return {
+        "primary": knowledge or original or saved,
+        "external": bool(original and not knowledge),
+        "original": original, "saved": saved, "pdf": pdf, "details": details,
+    }
+
+
+def _review_material_groups(wiki: Wiki, rows: list[sqlite3.Row]) -> dict[date, list[dict]]:
+    references = {row["id"]: [] for row in rows}
+    for page in sorted(_topic_pages(wiki), key=lambda page: page.title.casefold()):
+        for item_id in set(page.meta.get("sources") or []) & references.keys():
+            references[item_id].append(page)
+    groups: dict[date, list[dict]] = {}
+    for row in rows:
+        registered = datetime.fromisoformat(row["read_at"]).astimezone()
+        page = _review_material_page(wiki, row["id"])
+        links = _material_destinations(row["id"], row["url"], row["resource_path"], page)
+        kind = page.kind if page else classify_material(row)
+        if kind == "other" and links["pdf"]:
+            kind = "pdf"
+        elif kind == "other" and row["extract_method"] == "manual_text":
+            kind = "text"
+        groups.setdefault(registered.date(), []).append({
+            "row": row, "registered": registered, "page": page, "kind": kind,
+            "links": links, "references": references[row["id"]],
+        })
+    return groups
+
+
+def _related_materials(wiki: Wiki, conn: sqlite3.Connection, item_id: int) -> list[dict]:
+    shared: dict[int, list[Page]] = {}
+    for page in sorted(_topic_pages(wiki), key=lambda page: page.title.casefold()):
+        sources = set(page.meta.get("sources") or [])
+        if item_id in sources:
+            for other in sources - {item_id}:
+                shared.setdefault(other, []).append(page)
+    related = db.active_material_refs(conn, set(shared))
+    related.sort(key=lambda row: len(shared[row["id"]]), reverse=True)
+    return [
+        {
+            "material": row, "topics": shared[row["id"]],
+            "links": _material_destinations(
+                row["id"], row["url"], row["resource_path"], _review_material_page(wiki, row["id"]),
+            ),
+        }
+        for row in related[:6]
+    ]
+
+
+def _review_excerpt(markdown: str) -> str:
+    # Historical excerpts are flattened Markdown, including inline heading markers.
+    text = re.sub(r"(?<!\S)#{1,6}\s+", "", markdown)
+    text = re.sub(r"!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]",
+                  lambda match: match[2] or match[1], text)
+    text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"(\*\*|__|`)(\S.*?)(?<!\s)\1", r"\2", text)
+    text = " ".join(text.split())
+    return text if len(text) <= 220 else text[:220].rstrip() + "…"
+
+
+def _review_topic_changes(wiki: Wiki, start: date, end: date) -> dict[date, list[dict]]:
+    since = datetime.combine(start, datetime.min.time())
+    until = datetime.combine(end, datetime.min.time())
+    topics = {page.slug: page for page in _topic_pages(wiki)}
+    grouped: dict[date, dict[str, dict]] = {}
+    used_topics: set[str] = set()
+    with _conn() as conn:
+        for row in db.wiki_ingests_between(conn, since, until):
+            organized = datetime.fromisoformat(row["ts"]).astimezone()
+            item_id = row["item_id"]
+            links = _material_destinations(
+                item_id, row["url"], row["resource_path"], _review_material_page(wiki, item_id),
+            )
+            changes = _visible_changes(wiki, json.loads(row["changes_json"]))
+            for change in changes:
+                slug = change["slug"]
+                if slug in topics:
+                    used_topics.add(slug)
+                    day = grouped.setdefault(organized.date(), {})
+                    group = day.setdefault(slug, {"page": topics[slug], "changes": []})
+                    group["changes"].append({
+                        "action": change.get("action"), "material": row, "organized": organized,
+                        "excerpt": _review_excerpt(change.get("excerpt") or ""), "links": links,
+                    })
+
+        sources = {
+            slug: set(topics[slug].meta.get("sources") or []) for slug in used_topics
+        }
+        until_stamp = db.format_time(until)
+        older = {
+            row["id"]: row
+            for row in db.active_material_refs(conn, set().union(*sources.values()))
+            if row["read_at"] and row["read_at"] < until_stamp
+        }
+    older_links = {
+        item_id: _material_destinations(
+            item_id, row["url"], row["resource_path"], _review_material_page(wiki, item_id),
+        )
+        for item_id, row in older.items()
+    }
+    for date_key, day in grouped.items():
+        cutoff = db.format_time(datetime.combine(date_key, datetime.min.time()))
+        for slug, group in day.items():
+            current = {change["material"]["item_id"] for change in group["changes"]}
+            earlier_sources = sources[slug] - current
+            group["older_materials"] = [
+                {"title": row["title"], "links": older_links[item_id]}
+                for item_id, row in older.items()
+                if item_id in earlier_sources and row["read_at"] < cutoff
+            ][:3]
+    return {day: list(groups.values()) for day, groups in grouped.items()}
 
 
 def _entry(
@@ -343,14 +543,6 @@ def _active_sources() -> int:
         return 0
 
 
-def _ingest_task(task: Task) -> dict:
-    with _conn() as conn:
-        ids = pending_items(conn, _wiki())
-    task.log(f"待编进 wiki：{len(ids)} 条")
-    s = ops.ingest_items(ids, task.log)
-    return {"created": s.created, "updated": s.updated, "cost": s.cost, "failures": s.failures}
-
-
 class CostHints:
     """按钮旁的费用提示：按当前配置的模型与价格表估算（高峰全价，非高峰 × off_peak_multiplier）。"""
 
@@ -461,7 +653,6 @@ def _editable_sources() -> tuple[Path, list[SourceConfig]]:
 # 后台任务：kind → (标题, 函数)
 TASKS = {
     "run": ("立即运行（与 sb run 相同）", _run_task),
-    "wiki_ingest": ("编进 wiki", _ingest_task),
 }
 
 
@@ -506,6 +697,7 @@ def request_problem(
 def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     app = FastAPI(title="Second Brain", docs_url=None, redoc_url=None, openapi_url=None)
     allowed = LOCAL_HOSTS | {_hostname(h) for h in extra_hosts}
+    chatgpt_login = Login()
 
     @app.exception_handler(db.MaterialMergedError)
     async def merged_material(request: Request, exc: db.MaterialMergedError):
@@ -541,9 +733,12 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     tasks = TaskRegistry(config.data_dir() / "web_tasks.db")
     tasks.recover_papers(db.db_path().resolve())
     app.state.tasks = tasks
+    ingest_previews: dict[str, dict] = {}
+    capture_previews: dict[str, dict] = {}
 
     def task_fragment(
-        request: Request, kind: str, message: str | None = None, refresh: bool = False
+        request: Request, kind: str, message: str | None = None, refresh: bool = False,
+        view: str = "inline",
     ) -> HTMLResponse:
         """refresh：首页的"开始今日过滤"轮询；任务完成时让 HTMX 刷新整页（HX-Refresh）。"""
         task = tasks.get(kind)
@@ -559,7 +754,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             {
                 "kind": kind, "task": task, "message": message,
                 "refresh_on_done": refresh, "paper_page": paper_page,
-                "detail": request.url.path.startswith("/task-history/"),
+                "task_view": view,
             },
         )
         if refresh and task is not None and not task.running and (
@@ -600,10 +795,19 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 row["id"]: db.material_bibliography(conn, row["id"]) for row in rows[:50]
             }
         forms = {row["id"]: _material_form(row, bibliographies[row["id"]]) for row in rows[:50]}
+        wiki = _wiki()
+        destinations = {
+            row["id"]: _material_destinations(
+                row["id"], row["url"], row["resource_path"],
+                None if row["is_trashed"] else _review_material_page(wiki, row["id"]),
+            )
+            for row in rows[:50]
+        }
         return templates.TemplateResponse(
             request, "materials.html",
             {**filters, "rows": rows[:50], "offset": offset,
              "bibliographies": bibliographies, "material_forms": forms,
+             "destinations": destinations,
              "next_offset": offset + 50 if len(rows) > 50 else None,
              "filter_url": materials_location(request.query_params),
              "notice": request.query_params.get("notice", "")},
@@ -679,22 +883,10 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request) -> HTMLResponse:
-        wiki = _wiki()
-        with _conn() as conn:
-            queue = db.reading_list_items(conn)
-            rows = queue[:8]
-            count = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
-            unread = len(queue)
-            to_ingest = len(pending_items(conn, wiki))
-            later_count = len(queue)
-        return templates.TemplateResponse(
-            request, "home.html",
-            {"rows": rows, "count": count, "unread": unread,
-             "pages": len(build_graph(wiki)["nodes"]),
-             "sources_count": len(config.load_sources()),
-             "to_ingest": to_ingest, "later": later_count, "hints": CostHints(_settings()),
-             "ingest_task": tasks.get("wiki_ingest")},
-        )
+        mode = "paper" if request.query_params.get("paper") == "1" else "url"
+        state = request.query_params.get("state")
+        return capture_form(request, mode, simple=True,
+                            state=state if state in {"read", "later"} else None)
 
     @app.get("/recommendations", response_class=HTMLResponse)
     def recommendations(request: Request) -> HTMLResponse:
@@ -766,13 +958,22 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
 
     @app.get("/item/{item_id}", response_class=HTMLResponse)
     def item(request: Request, item_id: int) -> HTMLResponse:
+        show_original = request.query_params.get("original") == "1"
         with _conn() as conn:
             canonical_id = db.resolve_material_id(conn, item_id)
             if canonical_id != item_id:
-                return RedirectResponse(f"/item/{canonical_id}", status_code=307)
+                query = "?original=1" if show_original else ""
+                return RedirectResponse(f"/item/{canonical_id}{query}", status_code=307)
             row = db.item_detail(conn, item_id)
             if row is None:
                 raise HTTPException(404, "条目不存在")
+            links = _material_destinations(item_id, row["url"], row["resource_path"])
+            if show_original:
+                if links["pdf"]:
+                    return RedirectResponse(links["pdf"], status_code=307)
+                return templates.TemplateResponse(
+                    request, "item_original.html", {"item": row, "links": links},
+                )
             lifecycle = db.lifecycle_states(conn).get(item_id, {})
             bibliography = db.material_bibliography(conn, item_id)
             l1 = db.item_assessment(conn, item_id, "L1")
@@ -797,7 +998,11 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 (item_id,),
             ).fetchall()
             queued = any(r["id"] == item_id for r in db.reading_list_items(conn))
-            reading_record = db.get_ai(conn, item_id, "reading_record") or {}
+            wiki = _wiki()
+            related_materials = [] if lifecycle.get("trashed") else _related_materials(
+                wiki, conn, item_id
+            )
+        reading_record = ops.reading_record(item_id)
         prereqs = (l2 or {}).get("prerequisites", [])
         return templates.TemplateResponse(
             request,
@@ -813,7 +1018,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "history": history,
                 "state": state,
                 "digests": lanes,
-                "related_prerequisites": related_prerequisites(prereqs, _wiki())[0],
+                "related_prerequisites": related_prerequisites(prereqs, wiki)[0],
+                "related_materials": related_materials,
                 "summary": summary,
                 "summary_points": _summary_points(summary, row["url"]),
                 "summary_task": tasks.get(f"summary-{item_id}"),
@@ -822,75 +1028,166 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "incomplete": incomplete,
                 "hints": CostHints(_settings()),
                 "origins": origins,
-                "notes": ops.material_notes(item_id),
-                "material_page": _wiki().material_page(item_id),
+                "notes": reading_record.notes,
+                "material_page": wiki.material_page(item_id),
                 "wiki_task": tasks.get(f"wiki-{item_id}"),
                 "queued": queued,
-                "read_task": tasks.get(f"read-{item_id}"),
-                "discussion_url": reading_record.get("discussion_url") or "",
+                "discussion_url": reading_record.discussion_url,
+                "discussion_link": safe_url(reading_record.discussion_url),
+                "reading_revision": reading_record.revision,
+                "notes_saved": request.query_params.get("notes_saved") == "1",
+                "edit_notes": request.query_params.get("edit_notes") == "1",
+                "organize_requested": request.query_params.get("organize") == "1",
+                "completed": request.query_params.get("completed") == "1",
+                "links": links,
             },
         )
 
+    def record_form(form, name: str) -> str | None:
+        value = form.get(name)
+        return _normalize_newlines(value) if isinstance(value, str) else None
+
+    def reading_problem(request, item_id, exc, notes, discussion_url, *, conflict=False):
+        if not conflict:
+            raise HTTPException(422, str(exc)) from exc
+        return templates.TemplateResponse(request, "reading_conflict.html", {
+            "item_id": item_id, "message": str(exc), "notes": notes,
+            "discussion_url": discussion_url,
+        }, status_code=409)
+
     @app.post("/item/{item_id}/reading")
-    async def material_reading(
-        request: Request, item_id: int, state: str = Form(...), notes: str | None = Form(None),
-        discussion_url: str | None = Form(None), force: bool = Form(False),
-    ) -> RedirectResponse:
+    async def material_reading(request: Request, item_id: int, state: str = Form(...)):
         if state not in {"unread", "reading", "read"}:
             raise HTTPException(400, "阅读状态必须为 unread / reading / read")
         with _conn() as conn:
             if not db.item_exists(conn, item_id):
                 raise HTTPException(404, "材料不存在")
+            if db.is_trashed(conn, item_id):
+                raise HTTPException(409, "材料已回收，请先恢复")
             if state != "read":
                 db.set_reading_state(conn, item_id, state)
+        form = await request.form()
+        notes, discussion_url = (record_form(form, name) for name in ("notes", "discussion_url"))
         if state == "read":
-            form = await request.form()
-            if "notes" in form:
-                notes = _normalize_newlines(str(form["notes"]))
-            if "discussion_url" in form:
-                discussion_url = str(form["discussion_url"]).strip()
-            if discussion_url and safe_url(discussion_url) is None:
-                raise HTTPException(400, "讨论链接只接受 http(s)，不会自动读取私有对话")
-
-            def run(task: Task) -> dict:
-                return ops.register_read(
-                    item_id, task.log, notes=notes, discussion_url=discussion_url, force=force
-                )
-
             try:
-                tasks.start(f"read-{item_id}", "登记阅读并整理知识", run)
-            except TaskRunning:
-                pass
-        return RedirectResponse(f"/item/{item_id}#register-read", status_code=303)
+                ops.register_read(
+                    item_id, notes=notes, discussion_url=discussion_url,
+                    revision=record_form(form, "revision"), protect_legacy_write=True,
+                )
+            except ops.ReadingConflict as exc:
+                return reading_problem(request, item_id, exc, notes, discussion_url, conflict=True)
+            except ops.OpsError as exc:
+                return reading_problem(request, item_id, exc, notes, discussion_url)
+        if form.get("return_to") == "home":
+            return RedirectResponse("/", status_code=303)
+        if form.get("return_to") == "later":
+            return RedirectResponse("/later", status_code=303)
+        if form.get("return_to") == "materials":
+            return RedirectResponse(materials_location(form), status_code=303)
+        saved = state == "read" and (notes is not None or discussion_url is not None)
+        result = "?notes_saved=1#notes" if saved else "#register-read"
+        return RedirectResponse(f"/item/{item_id}{result}", status_code=303)
 
     @app.post("/item/{item_id}/notes")
-    async def material_notes_save(request: Request, item_id: int) -> RedirectResponse:
+    async def material_notes_save(request: Request, item_id: int):
         form = await request.form()
-        if "notes" not in form or not isinstance(form["notes"], str):
+        notes, discussion_url = (record_form(form, name) for name in ("notes", "discussion_url"))
+        if notes is None:
             raise HTTPException(422, "需要 notes 字段；未修改已有笔记")
-        notes = form["notes"]
         try:
-            ops.material_notes(item_id, _normalize_newlines(notes))
+            ops.save_reading_record(
+                item_id, notes=notes, discussion_url=discussion_url,
+                revision=record_form(form, "revision"), protect_legacy_write=True,
+            )
+        except ops.ReadingConflict as exc:
+            return reading_problem(request, item_id, exc, notes, discussion_url, conflict=True)
         except ops.OpsError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        return RedirectResponse(f"/item/{item_id}#notes", status_code=303)
+            return reading_problem(request, item_id, exc, notes, discussion_url)
+        return RedirectResponse(f"/item/{item_id}?notes_saved=1#notes", status_code=303)
+
+    def ingest_destination() -> tuple[str, FilterSettings, str]:
+        config.load_env()
+        settings, fs, _ = ops._settings()
+        return ops.wiki_destination(settings, fs)
+
+    async def confirm_ingest(request: Request, item_id: int | None = None):
+        form = await request.form()
+        kind = f"wiki-{item_id}" if item_id is not None else "wiki_ingest"
+        action = f"/item/{item_id}/wiki" if item_id is not None else "/tasks/wiki_ingest"
+        page_url = f"/item/{item_id}" if item_id is not None else "/wiki"
+        destination = page_url + "#wiki-organize"
+        single = item_id is not None
+        backend, fs, account = ingest_destination()
+        if backend == "chatgpt" and not chatgpt_local(request):
+            raise HTTPException(403, "ChatGPT 套餐整理仅在本机服务中使用")
+        if form.get("confirm") == "yes":
+            token = str(form.get("token") or "")
+            preview = ingest_previews.get(token)
+            if not preview or preview["kind"] != kind:
+                raise HTTPException(409, "确认已过期，请返回重新预览")
+            if (preview["backend"] != backend or preview["models"] != dict(fs.llm.models)
+                    or preview["account"] != account):
+                raise HTTPException(409, "模型后端或模型已变更，请重新预览并确认")
+            if ops.is_running():
+                raise HTTPException(409, "有其他运行或整理任务，请完成后再确认")
+            ids = preview["ids"]
+
+            def run(task: Task) -> dict:
+                with ops.run_lock():
+                    result = ops.ingest_items(
+                        ids, task.log, require_read=not single,
+                        include_notes=preview["include_notes"], publish=single,
+                        force=preview["force"], expected_backend=backend,
+                        expected_models=preview["models"],
+                        expected_account=preview["account"],
+                    )
+                return result.__dict__
+
+            try:
+                tasks.start(kind, "AI 整理材料", run)
+            except TaskRunning as exc:
+                raise HTTPException(409, str(exc)) from exc
+            ingest_previews.pop(token, None)
+            return RedirectResponse(destination, status_code=303)
+
+        try:
+            ids = [item_id] if item_id is not None else list(dict.fromkeys(
+                int(value) for value in form.getlist("item_ids")
+            ))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, "材料选择无效") from exc
+        if not ids or len(ids) > 100 or any(iid <= 0 or iid > 2**63 - 1 for iid in ids):
+            raise HTTPException(422, "请勾选 1 至 100 份已读材料")
+        wiki = _wiki()
+        rows = []
+        with _conn() as conn:
+            for iid in ids:
+                row = db.item_detail(conn, iid)
+                page = wiki.material_page(iid)
+                if (row is None or db.resolve_material_id(conn, iid) != iid
+                        or (not single and row["reading_state"] != "read")
+                        or db.is_trashed(conn, iid)
+                        or (page is not None and page.is_trashed)):
+                    raise HTTPException(409, "所选材料已变化；请只选择未回收、未归并的已读材料")
+                rows.append(row)
+        token = uuid.uuid4().hex
+        preview = {
+            "kind": kind, "ids": ids, "backend": backend, "models": dict(fs.llm.models),
+            "account": account,
+            "include_notes": form.get("include_notes") == "1", "force": form.get("force") == "1",
+        }
+        if len(ingest_previews) >= 64:
+            ingest_previews.pop(next(iter(ingest_previews)))
+        ingest_previews[token] = preview
+        return templates.TemplateResponse(request, "wiki_ingest_confirm.html", {
+            **preview, "rows": rows, "token": token, "action": action, "cancel": destination,
+            "hints": CostHints(fs), "max_cost": fs.run.max_cost_usd,
+            "single": single,
+        })
 
     @app.post("/item/{item_id}/wiki", response_class=HTMLResponse)
-    def material_wiki(request: Request, item_id: int) -> HTMLResponse:
-        with _conn() as conn:
-            if not db.item_exists(conn, item_id):
-                raise HTTPException(404, "材料不存在")
-        kind = f"wiki-{item_id}"
-
-        def run(task: Task) -> dict:
-            result = ops.ingest_items([item_id], task.log)
-            return result.__dict__
-
-        try:
-            tasks.start(kind, "整理材料入 wiki", run)
-        except TaskRunning as exc:
-            return task_fragment(request, kind, str(exc))
-        return task_fragment(request, kind)
+    async def material_wiki(request: Request, item_id: int):
+        return await confirm_ingest(request, item_id)
 
     @app.get("/history", response_class=HTMLResponse)
     def history(request: Request) -> HTMLResponse:
@@ -913,6 +1210,243 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             },
         )
 
+    def capture_authorization() -> dict:
+        backend, fs, account = ingest_destination()
+        auth = {"backend": backend, "models": dict(fs.llm.models), "max_cost": fs.run.max_cost_usd}
+        if account:
+            auth["account"] = account
+        return auth
+
+    def capture_form(
+        request: Request, mode: str, *, error: str = "", values=None,
+        simple: bool = False, state: str | None = "read",
+    ):
+        auth = capture_authorization()
+        token = uuid.uuid4().hex
+        if len(capture_previews) >= 64:
+            capture_previews.pop(next(iter(capture_previews)))
+        capture_previews[token] = {"mode": mode, "auth": auth, "simple": simple, "state": state}
+        recent = []
+        if simple:
+            wiki = _wiki()
+            with _conn() as conn:
+                for row in db.recent_ingests(conn, 20):
+                    changes = (
+                        json.loads(row["changes_json"]) if row["changes_json"] else {
+                            "pages": [{"slug": slug} for slug in json.loads(row["pages"])],
+                        }
+                    )
+                    pages = _visible_changes(wiki, changes)
+                    if pages:
+                        recent.append({
+                            "row": row, "pages": pages, "summary": changes.get("summary"),
+                        })
+                    if len(recent) == 5:
+                        break
+        template = "home.html" if simple else "quick_capture.html"
+        return templates.TemplateResponse(request, template, {
+            **auth, "mode": mode, "token": token, "error": error,
+            "values": values if values is not None else request.query_params,
+            "state": state, "recent": recent,
+            "organize_available": auth["backend"] != "chatgpt" or chatgpt_local(request),
+        }, status_code=422 if error else 200)
+
+    @app.get("/quick-capture", response_class=HTMLResponse)
+    async def quick_capture_page(request: Request):
+        mode = "paper" if request.query_params.get("mode") == "paper" else "url"
+        return capture_form(request, mode)
+
+    def finish_capture(result: dict, item_id: int | None, task: Task, auth: dict) -> dict:
+        result.update(task.result, ingest=None, capture_item_id=item_id)
+        task.result = result
+        task.save()  # AI 失败、进程重启时，仍保留导入结果和原材料。
+        if item_id is None:
+            return result
+        state = result.get("capture_state", "read")
+        if state == "read":
+            ops.register_read(item_id)
+            result["capture_read"] = True
+        task.save()
+        def completeness() -> str:
+            with _conn() as conn:
+                row = db.item_detail(conn, item_id)
+                if not row or not (row["original_text"] or "").strip():
+                    return "missing"
+                return row["content_completeness"]
+
+        result["capture_completeness"] = content = completeness()
+        if result.get("capture_organize") is False:
+            return result
+        result["capture_ai"] = "pending" if content in {"full", "partial"} else "skipped"
+        task.save()
+        if result["capture_ai"] == "skipped":
+            return result
+        try:
+            with ops.run_lock():
+                result["capture_completeness"] = content = completeness()
+                if content not in {"full", "partial"}:
+                    result["capture_ai"] = "skipped"
+                    return result
+                if capture_authorization() != auth:
+                    raise ops.OpsError("模型后端、模型或费用上限已变更，请在材料详情重新确认")
+                summary = ops.ingest_items(
+                    [item_id], task.log, require_read=state == "read", include_notes=False,
+                    expected_backend=auth["backend"], expected_models=auth["models"],
+                    expected_account=auth.get("account"),
+                    publish=bool(result.get("simple_capture")),
+                )
+        except Exception:
+            result["capture_ai"] = "failed"
+            raise
+        result["ingest"] = summary.__dict__
+        result["capture_ai"] = "failed" if summary.failures else "done"
+        return result
+
+    @app.post("/quick-capture", response_class=HTMLResponse)
+    async def quick_capture_submit(request: Request):
+        from secondbrain import capture, papers
+
+        async with request.form() as form:
+            token = str(form.get("token") or "")
+            preview = capture_previews.get(token)
+            confirmation = form.get("confirm")
+            if not preview or (confirmation != "yes" and
+                               not (preview["simple"] and confirmation == "save")):
+                raise HTTPException(409, "请打开「我读完了」并明确授权后再提交")
+            mode, auth = preview["mode"], preview["auth"]
+            simple, state = preview["simple"], preview["state"]
+            organize = confirmation == "yes"
+            if organize and auth["backend"] == "chatgpt" and not chatgpt_local(request):
+                raise HTTPException(403, "ChatGPT 套餐整理仅在本机服务中使用")
+            if simple and state == "later" and organize:
+                raise HTTPException(409, "加入待读只保存材料，请从添加页或材料详情确认整理")
+            shared = str(form.get("url") or "").strip()
+            query = str(form.get("query") or "").strip()
+            title = str(form.get("title") or "").strip() or None
+            text = str(form.get("text") or "").strip() or None
+            if simple and mode != "paper":
+                value = str(form.get("entry") or "").strip()
+                if re.fullmatch(r"https?://\S+", value, re.I):
+                    shared, text = value, None
+                else:
+                    shared, text = "", value or None
+            upload, pdf = form.get("pdf"), None
+            if mode == "url" and upload is not None and not isinstance(upload, str):
+                if upload.filename:
+                    pdf = await upload.read(ops.MAX_PDF_UPLOAD + 1)
+            if capture_previews.pop(token, None) is not preview:
+                raise HTTPException(409, "确认已使用，请重新打开「我读完了」")
+            if organize and capture_authorization() != auth:
+                raise HTTPException(409, "后端、模型或费用上限已变更，请重新打开「我读完了」确认")
+            url = ""
+            try:
+                if mode == "paper":
+                    if not 1 <= len(query) <= 1000 or any(ord(c) < 32 for c in query):
+                        raise ValueError("请输入有效论文名（1–1000 字符，不含换行或控制字符）")
+                    if re.search(r"https?://", query, flags=re.I):
+                        raise ValueError("论文名模式不接受链接；请切换到链接模式")
+                else:
+                    url = capture.parse_shared_url(shared) if shared else ""
+                    ops.validate_manual([url] if url else [], state, None, False, text, pdf)
+                    if pdf is not None and (
+                        len(pdf) > ops.MAX_PDF_UPLOAD or not pdf.startswith(b"%PDF")
+                    ):
+                        raise ops.OpsError("只接受 30MB 以内的 PDF 文件")
+            except (ops.OpsError, ValueError) as exc:
+                return capture_form(request, mode, error=str(exc), values=form,
+                                    simple=simple, state=state)
+
+        initial_result = {"quick_capture": auth, "capture_mode": mode, "simple_capture": simple,
+                          "capture_state": state, "capture_organize": organize}
+        paper_options = {"queue": state == "later"} if simple else {}
+        if mode == "paper":
+            kind = f"paper-quick-{uuid.uuid4().hex}"
+            label = f"我读完了 · 论文：{query}"
+
+            def run(task: Task) -> dict:
+                with _http_client(_fetch_settings()) as client:
+                    result = papers.import_by_name(
+                        query, task.log, ingest=False, client=client, **paper_options,
+                    )
+                return finish_capture(result, result.get("material_id"), task, auth)
+        else:
+            kind = f"capture-{uuid.uuid4().hex}"
+            label = "我读完了 · 链接"
+            initial_result["capture_url"] = url
+
+            def run(task: Task) -> dict:
+                with _http_client(_fetch_settings()) as client:
+                    result = capture.import_url_or_content(
+                        shared, task.log, title=title, text=text, pdf=pdf, client=client,
+                        state=state,
+                    )
+                added = (result.get("results") or [{}])[0]
+                return finish_capture(result, added.get("item_id"), task, auth)
+
+        task = tasks.start(kind, label, run, initial_result=initial_result)
+        return capture_redirect(task, simple)
+
+    def capture_redirect(task: Task, simple: bool) -> RedirectResponse:
+        path = "/capture/result" if simple else "/task-history"
+        return RedirectResponse(f"{path}/{task.id}", status_code=303)
+
+    @app.get("/capture/result/{task_id}", response_class=HTMLResponse)
+    def capture_result(request: Request, task_id: str, fragment: bool = False) -> HTMLResponse:
+        task = tasks.get(task_id)
+        if task is None or task.id != task_id or not task.result.get("simple_capture"):
+            raise HTTPException(404, "导入记录不存在")
+        result = task.result
+        changes = next(
+            (item["changes"] for item in (result.get("ingest") or {}).get("items", [])
+             if item.get("changes")), {},
+        )
+        pages = _visible_changes(_wiki(), changes) if changes else []
+        return templates.TemplateResponse(
+            request, "_capture_result.html" if fragment else "capture_result.html",
+            {"task": task, "result": result, "pages": pages, "changes": changes},
+        )
+
+    @app.post("/quick-capture/papers/{task_id}/choose", response_class=HTMLResponse)
+    async def quick_capture_paper_choose(request: Request, task_id: str):
+        from secondbrain import papers
+
+        form = await request.form()
+        candidate_id = str(form.get("candidate_id") or "")
+        prior = tasks.get(task_id)
+        if (prior is None or prior.id != task_id or not prior.kind.startswith("paper-quick-")
+                or prior.status != "waiting"):
+            raise HTTPException(409, "未找到等待选择的已授权快捷任务")
+        auth = prior.result.get("quick_capture")
+        search_id = prior.result.get("search_id")
+        if (not auth or not search_id or not candidate_id
+                or not any(c["id"] == candidate_id for c in prior.result.get("candidates", []))):
+            raise HTTPException(409, "候选不属于该已授权快捷任务")
+        if auth["backend"] == "chatgpt" and not chatgpt_local(request):
+            raise HTTPException(403, "ChatGPT 套餐整理仅在本机服务中使用")
+        kind = f"paper-quick-choice-{task_id}"
+        simple = bool(prior.result.get("simple_capture"))
+        state = prior.result.get("capture_state", "read")
+        paper_options = {"queue": state == "later"} if simple else {}
+        previous_choice = tasks.get(kind)
+        if previous_choice and (
+            previous_choice.running or previous_choice.result.get("material_id")
+        ):
+            return capture_redirect(previous_choice, simple)
+
+        def run(task: Task) -> dict:
+            with _http_client(_fetch_settings()) as client:
+                result = papers.choose_candidate(
+                    search_id, candidate_id, task.log, ingest=False, client=client, **paper_options,
+                )
+            return finish_capture(result, result.get("material_id"), task, auth)
+
+        task = tasks.start(kind, "我读完了 · 导入已选论文", run, initial_result={
+            "quick_capture": auth, "capture_choice_of": task_id,
+            "simple_capture": simple, "capture_state": state,
+            "capture_organize": prior.result.get("capture_organize", True),
+        })
+        return capture_redirect(task, simple)
+
     @app.get("/add", response_class=HTMLResponse)
     def add_page(request: Request) -> HTMLResponse:
         """统一材料导入：URL、独立 PDF 或文本。"""
@@ -929,6 +1463,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                     t.running or t.status == "waiting" for t in tasks.records()
                 ),
                 "read_kinds": {k: db.FEEDBACK_KINDS[k] for k in ops.READ_FEEDBACK},
+                "intake_state": "read" if request.query_params.get("state") == "read" else "later",
                 "prefill_url": request.query_params.get("url", ""),
                 "remedy": request.query_params.get("remedy") == "1",
             },
@@ -965,12 +1500,10 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         if material_id and options["state_requested"] == "unread":
             archive_materials([material_id])
         if material_id and options["state_requested"] == "read":
-            registered = ops.register_read(
-                material_id, task.log, notes=options["learning_notes"] or None,
-                discussion_url=options["discussion_url"] or None,
+            ops.register_read(
+                material_id, notes=options["learning_notes"] or None,
+                discussion_url=options["discussion_url"] or None, protect_legacy_write=True,
             )
-            result["ingest"] = registered["ingest"]
-            result["cached"] = registered["cached"]
         return result
 
     @app.post("/papers/add", response_class=HTMLResponse)
@@ -1002,7 +1535,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             paper_page = _wiki().material_page(task.result["material_id"])
         return templates.TemplateResponse(
             request, "paper_result.html",
-            {"kind": kind, "task": task, "paper_page": paper_page, "detail": True},
+            {"kind": kind, "task": task, "paper_page": paper_page, "task_view": "result"},
         )
 
     @app.post("/papers/choose", response_class=HTMLResponse)
@@ -1030,7 +1563,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         state = str(form.get("state") or "later")
         title = str(form.get("title") or "").strip() or None
         feedback = (str(form.get("feedback") or "") or None) if state == "read" else None
-        ingest = bool(form.get("ingest"))
+        ingest = False  # Web 导入统一只保存材料；AI 由独立的确认流程发起。
         text = str(form.get("text") or "").strip() or None
         reference_only = bool(form.get("reference_only"))
         learning_notes = str(form.get("learning_notes") or "") or None
@@ -1084,8 +1617,13 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         with _conn() as conn:
             rows = db.reading_list_items(conn)
             incomplete = db.incomplete_ids(conn)
+        destinations = {
+            row["id"]: _material_destinations(row["id"], row["url"], row["resource_path"])
+            for row in rows
+        }
         return templates.TemplateResponse(
-            request, "later.html", {"rows": rows, "incomplete": incomplete}
+            request, "later.html",
+            {"rows": rows, "incomplete": incomplete, "destinations": destinations},
         )
 
     @app.post("/reading/{item_id}/add")
@@ -1341,13 +1879,31 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     @app.get("/task-history", response_class=HTMLResponse)
     def task_history(request: Request) -> HTMLResponse:
         include_dismissed = request.query_params.get("closed") == "1"
+        manage = request.query_params.get("manage") == "1"
         records = tasks.records(include_dismissed=include_dismissed)
         try:
             offset = max(0, int(request.query_params.get("offset", "0")))
         except ValueError as exc:
             raise HTTPException(400, "分页位置必须为整数") from exc
+        groups: dict[date, list] = {}
+        for record in records[offset:offset + 30]:
+            groups.setdefault(record.started.astimezone().date(), []).append(record)
+        with _conn() as conn:
+            material_ids = {
+                material["id"] for group in groups.values() for record in group
+                for material in _task_materials(record) if not material["title"]
+            }
+            material_titles = {}
+            for item_id in material_ids:
+                canonical_id = db.resolve_material_id(conn, item_id)
+                row = conn.execute(
+                    "SELECT title FROM items WHERE id = ?", (canonical_id,),
+                ).fetchone()
+                if row:
+                    material_titles[item_id] = row["title"]
         return templates.TemplateResponse(request, "task_history.html", {
-            "records": records[offset:offset + 30], "offset": offset,
+            "groups": groups, "offset": offset, "manage": manage,
+            "material_titles": material_titles,
             "has_more": len(records) > offset + 30, "include_dismissed": include_dismissed,
             "cleared": request.query_params.get("cleared"),
         })
@@ -1380,11 +1936,13 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
 
     @app.get("/task-history/{task_id}/fragment", response_class=HTMLResponse)
     def task_record_fragment(
-        request: Request, task_id: str, refresh: str | None = None
+        request: Request, task_id: str, refresh: str | None = None, view: str = "detail",
     ) -> HTMLResponse:
         if tasks.get(task_id) is None:
             raise HTTPException(404, "任务记录不存在")
-        return task_fragment(request, task_id, refresh=bool(refresh))
+        if view not in {"inline", "result", "detail"}:
+            raise HTTPException(400, "未知任务视图")
+        return task_fragment(request, task_id, refresh=bool(refresh), view=view)
 
     @app.post("/task-history/{task_id}/dismiss", response_class=HTMLResponse)
     def task_dismiss(request: Request, task_id: str):
@@ -1407,11 +1965,13 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             if task.kind.startswith("paper-") and task.result.get("material_id") else None
         )
         return templates.TemplateResponse(request, "paper_result.html", {
-            "kind": task.kind, "task": task, "paper_page": paper_page, "detail": True,
+            "kind": task.kind, "task": task, "paper_page": paper_page, "task_view": "detail",
         })
 
     @app.post("/tasks/{kind}", response_class=HTMLResponse)
     async def task_start(request: Request, kind: str) -> HTMLResponse:
+        if kind == "wiki_ingest":
+            return await confirm_ingest(request)
         if kind not in TASKS:
             raise HTTPException(404, "未知的任务")
         form = await request.form()
@@ -1435,7 +1995,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     @app.get("/tasks/{kind}", response_class=HTMLResponse)
     def task_status(request: Request, kind: str, refresh: str | None = None) -> HTMLResponse:
         known = (
-            kind in TASKS or kind in {"manual_add", "wiki-sync"}
+            kind in TASKS or kind in {"manual_add", "wiki-sync", "wiki_ingest"}
             or re.fullmatch(r"(summary|wiki|read)-\d+", kind)
             or (kind.startswith(("paper-", "rewrite-")) and tasks.get(kind) is not None)
             or (
@@ -1524,10 +2084,66 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "sources_error": sources_error,
                 "sched": schedule.status(),
                 "setting": _setting_context(),
+                "chatgpt_available": chatgpt_local(request),
+                "chatgpt_profiles": Accounts().profiles() if chatgpt_local(request) else [],
+                "chatgpt_selected": config.load_settings().get("wiki_backend") == "chatgpt",
+                "chatgpt_status": request.query_params.get("chatgpt", ""),
                 "sched_checks": _schedule_checks(fs, schedule.DEFAULT_TIME),
                 "default_time": schedule.DEFAULT_TIME,
             },
         )
+
+    def chatgpt_local(request: Request) -> bool:
+        return (
+            not any(_hostname(host) not in LOCAL_HOSTS for host in extra_hosts)
+            and request.url.hostname in LOCAL_HOSTS
+            and request.client is not None and request.client.host in LOCAL_HOSTS
+        )
+
+    @app.post("/ops/chatgpt/{action}")
+    def chatgpt_settings(
+        request: Request, action: str, account: str = Form(""), model: str = Form(""),
+    ):
+        if not chatgpt_local(request):
+            raise HTTPException(403, "ChatGPT 套餐连接仅在本机服务中使用")
+        accounts = Accounts()
+        target = "/ops#chatgpt"
+        try:
+            if action == "connect":
+                auth_url = chatgpt_login.begin(accounts, account, request.url.port or 80)
+                return RedirectResponse(auth_url, status_code=303, headers={
+                    "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
+                })
+            with ops.run_lock():
+                if action == "select":
+                    accounts.select(account)
+                elif action == "models":
+                    accounts.refresh_models()
+                elif action == "disconnect":
+                    status = "disconnected" if accounts.disconnect(account) else "local_disconnect"
+                    target = f"/ops?chatgpt={status}#chatgpt"
+                elif action in {"use", "default"}:
+                    settings = config.user_settings()
+                    if action == "use":
+                        accounts.select_model(model)
+                        settings["wiki_backend"] = "chatgpt"
+                    else:
+                        settings.pop("wiki_backend", None)
+                    config.save_user_settings(settings)
+                elif action == "ping":
+                    from secondbrain.llm.chatgpt import ChatGPTBackend
+
+                    account_id, model_id = accounts.selection()
+                    ChatGPTBackend(_settings().llm, account_id, model_id).ping()
+                    target = "/ops?chatgpt=ping_ok#chatgpt"
+                else:
+                    raise HTTPException(404, "未知 ChatGPT 设置操作")
+        except (LLMError, OSError, ops.RunLocked) as exc:
+            message = str(exc) if isinstance(exc, LLMError) else "暂时无法完成操作，请稍后重试"
+            return templates.TemplateResponse(request, "chatgpt_error.html", {
+                "message": message,
+            }, status_code=409)
+        return RedirectResponse(target, status_code=303)
 
     @app.post("/ops/schedule/install", response_class=HTMLResponse)
     def ops_schedule_install(request: Request, at: str = Form(...)) -> HTMLResponse:
@@ -1920,22 +2536,45 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
 
     # ---------- wiki ----------
 
+    @app.get("/wiki/reading-review", response_class=HTMLResponse)
+    def reading_review(
+        request: Request, week: date | None = None,
+        view: Literal["concepts", "materials"] = "concepts",
+    ) -> HTMLResponse:
+        today = date.today()
+        target = week or today
+        # Validate before subtracting to get Monday (the earliest date may underflow).
+        if not 2 <= target.year <= 9998:
+            raise HTTPException(422, "日期超出回顾范围")
+        start = target - timedelta(days=target.weekday())
+        end = start + timedelta(days=7)
+        rows = _review_rows(start, 7)
+        wiki = _wiki()
+        return templates.TemplateResponse(request, "reading_review.html", {
+            "view": view, "start": start, "end": end - timedelta(days=1),
+            "groups": _review_material_groups(wiki, rows) if view == "materials" else {},
+            "topic_changes": _review_topic_changes(wiki, start, end) if view == "concepts" else [],
+            "prev_week": start - timedelta(days=7), "next_week": end,
+            "today": today, "count": len(rows),
+        })
+
     @app.get("/wiki", response_class=HTMLResponse)
     def wiki_index(request: Request) -> HTMLResponse:
         wiki = _wiki()
         query = request.query_params.get("q", "").strip()
         kind = request.query_params.get("kind", "")
         view = request.query_params.get("view", "active")
+        manage = request.query_params.get("manage") == "1" or view != "active"
         if (kind and kind not in KIND_TITLES) or view not in {"active", "trash", "all"}:
             raise HTTPException(400, "未知知识页筛选条件")
         with _conn() as conn:
-            pending_read = conn.execute(
-                "SELECT id, title, processing_status FROM items"
-                " WHERE reading_state = 'read' AND processing_status != 'processed'"
-                " AND NOT EXISTS (SELECT 1 FROM material_lifecycle m"
-                " WHERE m.item_id = items.id AND m.trashed = 1)"
-                " ORDER BY id DESC"
-            ).fetchall()
+            read_rows = [row for row in conn.execute(
+                "SELECT i.id, i.title, i.processing_status FROM items i"
+                " LEFT JOIN material_lifecycle m ON m.item_id = i.id"
+                " WHERE i.reading_state = 'read' AND COALESCE(m.trashed, 0) = 0"
+                " AND i.id NOT IN (SELECT alias_id FROM material_aliases)"
+                " ORDER BY (i.processing_status = 'processed'), i.read_at DESC, i.id DESC"
+            ) if not ((page := wiki.material_page(row["id"])) and page.is_trashed)]
             entries = []
             available_kinds = set()
             for page in wiki.pages.values():
@@ -1956,8 +2595,9 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             request,
             "wiki.html",
             {"entries": entries, "count": len(entries), "query": query, "kind": kind,
-             "view": view, "available_kinds": available_kinds,
-             "notice": request.query_params.get("notice", ""), "pending_read": pending_read},
+             "view": view, "available_kinds": available_kinds, "manage": manage,
+             "notice": request.query_params.get("notice", ""), "read_rows": read_rows,
+              "ingest_task": tasks.get("wiki_ingest")},
         )
 
     @app.post("/wiki/manage", response_class=HTMLResponse)
@@ -2120,6 +2760,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             raise HTTPException(400, str(exc)) from exc
         return templates.TemplateResponse(request, "wiki_sync.html", {
             "plan": plan, "task": tasks.get("wiki-sync"), "hints": CostHints(_settings()),
+            "backend": _setting_context()["backend"],
         })
 
     @app.post("/wiki/sync", response_class=HTMLResponse)
@@ -2140,18 +2781,32 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         return RedirectResponse("/wiki/sync", status_code=303)
 
     @app.get("/wiki/graph.json")
-    def wiki_graph_json(drafts: bool = False) -> JSONResponse:
-        return JSONResponse(_graph_data(_wiki(), include_drafts=drafts))
+    def wiki_graph_json(drafts: bool = False, day: date | None = None) -> JSONResponse:
+        wiki = _wiki()
+        graph = _graph_data(wiki, include_drafts=drafts)
+        if day:
+            ids = {row["id"] for row in _review_rows(day, 1)}
+            material_pages = {
+                page.slug for item_id in ids if (page := _review_material_page(wiki, item_id))
+            }
+            for node in graph["nodes"]:
+                if node["id"] in material_pages:
+                    node["review_role"] = "material"
+                elif (wiki.pages[node["id"]].is_visible and node["type"] in {"concept", "entity"}
+                      and ids.intersection(node["sources"])):
+                    node["review_role"] = "evidence"
+        return JSONResponse(graph)
 
     @app.get("/wiki/graph", response_class=HTMLResponse)
-    def wiki_graph(request: Request) -> HTMLResponse:
+    def wiki_graph(request: Request, day: date | None = None) -> HTMLResponse:
         wiki = _wiki()
         include_drafts = request.query_params.get("drafts") == "1"
         graph = _graph_data(wiki, include_drafts=include_drafts)
         types = sorted({node["type"] for node in graph["nodes"]})
         return templates.TemplateResponse(
             request, "wiki_graph.html",
-            {"count": len(graph["nodes"]), "types": types, "include_drafts": include_drafts},
+            {"count": len(graph["nodes"]), "types": types, "include_drafts": include_drafts,
+             "review_day": day},
         )
 
     @app.post("/wiki/relation")

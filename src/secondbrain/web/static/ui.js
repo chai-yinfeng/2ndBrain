@@ -24,14 +24,52 @@
     }
   });
   document.addEventListener("DOMContentLoaded", () => {
-    const select = document.getElementById("theme-select");
-    select.disabled = false;
-    select.value = preference;
-    select.addEventListener("change", () => {
-      preference = valid(select.value);
-      try { localStorage.setItem(key, preference); } catch (_) { /* Apply for this page even without storage. */ }
-      applyTheme();
+    const taskDelete = document.getElementById("task-delete");
+    if (taskDelete) {
+      const boxes = [...document.querySelectorAll('input[form="task-delete"]')];
+      const count = document.getElementById("task-selection-count");
+      const submit = taskDelete.querySelector('button[type="submit"]');
+      const syncSelection = () => {
+        const selected = boxes.filter(box => box.checked).length;
+        submit.disabled = selected === 0;
+        count.textContent = selected ? `已选择 ${selected} 条` : "";
+      };
+      boxes.forEach(box => box.addEventListener("change", syncSelection));
+      syncSelection();
+    }
+    let openedLog = "";
+    document.addEventListener("htmx:beforeSwap", event => {
+      const target = event.detail.target;
+      if (target.querySelector("[data-task-log][open]")) openedLog = target.id;
     });
+    document.addEventListener("htmx:afterSwap", () => {
+      if (!openedLog) return;
+      const log = document.getElementById(openedLog)?.querySelector("[data-task-log]");
+      if (log) log.open = true;
+      openedLog = "";
+    });
+    const capture = document.querySelector("[data-capture]");
+    const upload = capture?.querySelector('input[type="file"]');
+    if (upload) {
+      capture.addEventListener("dragover", event => {
+        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+      });
+      capture.addEventListener("drop", event => {
+        event.preventDefault();
+        const files = event.dataTransfer.files;
+        if (files.length === 1) upload.files = files;
+      });
+    }
+    const select = document.getElementById("theme-select");
+    if (select) {
+      select.disabled = false;
+      select.value = preference;
+      select.addEventListener("change", () => {
+        preference = valid(select.value);
+        try { localStorage.setItem(key, preference); } catch (_) { /* Apply for this page even without storage. */ }
+        applyTheme();
+      });
+    }
     const sidebar = document.getElementById("app-sidebar");
     const frame = document.getElementById("app-frame");
     const trigger = document.getElementById("nav-toggle");
@@ -46,7 +84,7 @@
       trigger.setAttribute("aria-expanded", "false");
       sidebar.removeAttribute("role");
       sidebar.removeAttribute("aria-modal");
-      if (restore) trigger.focus();
+      if (restore) trigger.focus({preventScroll: true});
     }
     trigger.addEventListener("click", () => {
       if (!mobile.matches) return;
@@ -57,7 +95,8 @@
       sidebar.setAttribute("role", "dialog");
       sidebar.setAttribute("aria-modal", "true");
       frame.inert = true;
-      (sidebar.querySelector('[aria-current="page"]') || document.getElementById("nav-close")).focus();
+      (sidebar.querySelector('[aria-current="page"]') || document.getElementById("nav-close"))
+        .focus({preventScroll: true});
     });
     document.getElementById("nav-close").addEventListener("click", () => closeNav());
     backdrop.addEventListener("click", () => closeNav());

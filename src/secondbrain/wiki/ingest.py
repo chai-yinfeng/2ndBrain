@@ -49,6 +49,7 @@ class IngestResult:
     usage: Usage | None = None
     calls: list[tuple[str, Usage]] = field(default_factory=list)
     error: str | None = None
+    changes: dict = field(default_factory=dict)
 
 
 def _material_text(row: sqlite3.Row) -> tuple[str, str]:
@@ -61,7 +62,9 @@ def _material_text(row: sqlite3.Row) -> tuple[str, str]:
     return row["summary"] or "", "abstract" if row["summary"] else "missing"
 
 
-def material_input_hash(row: sqlite3.Row, notes: str) -> str:
+def material_input_hash(
+    row: sqlite3.Row, notes: str, *, include_notes: bool | None = None
+) -> str:
     """仅散列实际编译输入；阅读登记不使相同内容再次付费。"""
     text, completeness = _material_text(row)
     value = {
@@ -69,6 +72,10 @@ def material_input_hash(row: sqlite3.Row, notes: str) -> str:
         "source": row["source_id"], "text": text,
         "content_completeness": completeness, "user_notes": notes,
     }
+    if include_notes is not None:
+        value["include_notes"] = include_notes
+        if not include_notes:
+            value["user_notes"] = ""
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()
@@ -81,7 +88,7 @@ def _user_notes(wiki: Wiki, item_id: int, notes: str | None = None) -> str:
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
-def promote_material(wiki: Wiki, item_id: int) -> list[str]:
+def promote_material(wiki: Wiki, item_id: int, *, status: str = "recorded") -> list[str]:
     """登记已有编译结果，不调用模型、不修改个人文字或回收状态。"""
     wiki.reload_pages()
     material = wiki.material_page(item_id)
@@ -98,8 +105,8 @@ def promote_material(wiki: Wiki, item_id: int) -> list[str]:
             pages.append(page)
     updated = []
     for page in pages:
-        if page.knowledge_status != "recorded":
-            page.meta["knowledge_status"] = "recorded"
+        if page.knowledge_status != "recorded" and page.knowledge_status != status:
+            page.meta["knowledge_status"] = status
             wiki.save_page(page)
             updated.append(page.slug)
     wiki.rebuild_index()
@@ -147,8 +154,31 @@ def related_pages(wiki: Wiki, payload: dict, s: FilterSettings) -> list[Page]:
     return wiki.mentioned_in(text, s.wiki.related_pages)
 
 
+_MARKDOWN_HEADING = re.compile(r"(?m)^ {0,3}(#{1,6})[ \t]+(.+)$")
+_PRIVATE_HEADINGS = {
+    "个人笔记", "学习笔记", "个人学习记录", "外部讨论", "讨论引用", "personal notes", "人工关系",
+}
+
+
+def _without_private_sections(body: str) -> str:
+    pieces = []
+    private_level, start = None, 0
+    for heading in _MARKDOWN_HEADING.finditer(body):
+        level = len(heading[1])
+        if private_level is not None:
+            if level > private_level:
+                continue
+            private_level, start = None, heading.start()
+        if heading[2].strip().rstrip("#").strip().casefold() in _PRIVATE_HEADINGS:
+            pieces.append(body[start:heading.start()])
+            private_level = level
+    if private_level is None:
+        pieces.append(body[start:])
+    return "".join(pieces)
+
+
 def ingest_messages(
-    wiki: Wiki, payload: dict, related: list[Page], s: FilterSettings
+    wiki: Wiki, payload: dict, related: list[Page], s: FilterSettings, *, include_notes: bool = True
 ) -> list[dict]:
     system = (PROMPTS_DIR / "wiki_ingest.md").read_text(encoding="utf-8")
     related = [page for page in related if page.is_visible]
@@ -166,7 +196,9 @@ def ingest_messages(
             "source_warning": (
                 "来源已变化，机器内容待复核" if p.material_sync_status == "review" else None
             ),
-            "excerpt": p.body[: s.wiki.related_page_chars],
+            "excerpt": (p.body if include_notes else _without_private_sections(p.body))[
+                :s.wiki.related_page_chars
+            ],
         }
         for p in related
     ]
@@ -176,16 +208,20 @@ def ingest_messages(
         relevant.append(material)
     guidance = []
     remaining = 6000
-    for page in relevant:
+    for page in relevant if include_notes else []:
         match = re.search(r"(?ms)^## 个人笔记\s*\n(.*?)(?=^## |\Z)", page.body)
         if match and remaining > 0:
             text = match[1].strip()[:min(1200, remaining)]
             guidance.append({"slug": page.slug, "user_notes": text})
             remaining -= len(text)
+    relations = relation_context(wiki, relevant)
+    if not include_notes:
+        for relation in relations:
+            relation.pop("reason", None)
     user = "请把以下材料整理进 wiki，按规定格式输出 json：\n" + json.dumps(
         {
             "item": payload, "index": index, "related_pages": pages,
-            "human_relations": relation_context(wiki, relevant),
+            "human_relations": relations,
             "human_guidance": guidance,
         }, ensure_ascii=False
     )
@@ -256,16 +292,19 @@ def apply_plan(
     provenance: list[dict] | None = None,
     user_notes: str | None = None,
     bibliography: dict | None = None,
+    include_notes: bool | None = None,
+    publish: bool = False,
 ) -> IngestResult:
     """保守追加并重建索引；Markdown 为事实来源，不覆盖个人内容或回收页。"""
     wiki.reload_pages()
     result = IngestResult(row["id"], row["title"])
+    original_bodies = {slug: page.body for slug, page in wiki.pages.items()}
     result.rejected.extend(f"解析时丢弃 {d}" for d in plan.dropped)
     material = wiki.material_page(row["id"])
     material_slug = material.slug if material is not None else f"material-{row['id']}"
     notes = _user_notes(wiki, row["id"], user_notes)
     recorded = "reading_state" in row.keys() and row["reading_state"] == "read"
-    status = "recorded" if recorded else "draft"
+    status = "recorded" if recorded else "curated" if publish else "draft"
     if material is not None and material.is_trashed:
         raise WikiError("知识页已回收，请先恢复再整理")
     if material is not None and material.type not in {"material", "paper"}:
@@ -282,9 +321,11 @@ def apply_plan(
     material.meta["material_id"] = row["id"]
     if not material.meta.get("material_kind"):
         material.meta["material_kind"] = classify_material(row, bibliography)
-    if recorded:
-        material.meta["knowledge_status"] = "recorded"
-    material.meta["input_hash"] = material_input_hash(row, notes)
+    if recorded or (publish and material.knowledge_status != "recorded"):
+        material.meta["knowledge_status"] = status
+    material.meta["input_hash"] = material_input_hash(row, notes, include_notes=include_notes)
+    if include_notes is not None:
+        material.meta["input_includes_notes"] = include_notes
     if provenance is not None:
         material.meta["provenance"] = provenance
     _, completeness = _material_text(row)
@@ -307,8 +348,10 @@ def apply_plan(
         page.body = add_list_items(page.body, "来源", [link])
 
     def mark_updated(page: Page) -> None:
-        if page.meta.get("generated_by") == "wiki_ingest" and recorded:
-            page.meta["knowledge_status"] = "recorded"
+        if page.meta.get("generated_by") == "wiki_ingest" and (
+            recorded or (publish and page.knowledge_status == "draft")
+        ):
+            page.meta["knowledge_status"] = status
         add_source(page)
         touched[page.slug] = page
         if page.slug not in result.created and page.slug not in result.updated:
@@ -406,7 +449,7 @@ def apply_plan(
         if page.type in {"concept", "entity"} and page.meta.get("generated_by") == "wiki_ingest"
     )
     material.meta["generated_pages"] = sorted(generated)
-    if recorded:
+    if recorded or publish:
         for name in generated:
             page = wiki.find(name)
             if (
@@ -418,6 +461,21 @@ def apply_plan(
                 mark_updated(page)
     for page in touched.values():
         wiki.save_page(page)
+    blocks = re.compile(
+        rf"<!-- wiki-ingest:start (material-{row['id']}:[0-9a-f]{{20}}) -->\n"
+        rf"<!-- \1 -->\n\n(.*?)\n\n<!-- wiki-ingest:end \1 -->",
+        re.S,
+    )
+    result.changes = {
+        "summary": plan.summary.strip()[:500], "pages": [
+            {"slug": slug, "action": action, "excerpt": " ".join(
+                match[2] for match in blocks.finditer(touched[slug].body)
+                if f"<!-- {match[1]} -->" not in original_bodies.get(slug, "")
+            )[:320]}
+            for action, slugs in (("created", result.created), ("updated", result.updated))
+            for slug in slugs
+        ],
+    }
     wiki.rebuild_index()
     lines = [f"新建 [[{s}]]" for s in result.created] + [f"更新 [[{s}]]" for s in result.updated]
     lines += [f"拒绝：{r}" for r in result.rejected]
@@ -484,6 +542,8 @@ def ingest_item(
     estimate_only: bool = False,
     on_usage: Callable[[str, Usage], None] | None = None,
     user_notes: str | None = None,
+    include_notes: bool | None = None,
+    publish: bool = False,
 ) -> tuple[IngestResult | None, float, list[dict]]:
     """返回 (result, 保守费用预留, 汇总阶段消息)；预估时 result=None、分块正文待生成。
 
@@ -498,7 +558,7 @@ def ingest_item(
     material = wiki.material_page(row["id"])
     if material is not None and material.is_trashed:
         raise WikiError("知识页已回收，请先恢复再整理")
-    learning_notes = _user_notes(wiki, row["id"], user_notes)
+    learning_notes = "" if include_notes is False else _user_notes(wiki, row["id"], user_notes)
     payload = item_payload(row, None, s, user_notes=learning_notes)
     if material is not None:
         payload["material_slug"] = material.slug
@@ -537,7 +597,7 @@ def ingest_item(
                 "只输出 ChunkNotes JSON，不要把提要声称为完整原文。"
             )
             map_inputs.append(messages)
-    messages = ingest_messages(wiki, payload, related, s)
+    messages = ingest_messages(wiki, payload, related, s, include_notes=include_notes is not False)
     # JSON 字符的最坏转义为六字节；每段另留段号和分隔符空间，绝不按原文长度猜提要长度。
     notes_bytes = len(chunks) * (MAX_MAP_NOTES_CHARS + 64) * 6
     estimate = estimate_ingest_cost(
@@ -573,7 +633,9 @@ def ingest_item(
                 raise error
             notes.append(note)
         payload["text"] = notes_text(notes)
-        messages = ingest_messages(wiki, payload, related, s)
+        messages = ingest_messages(
+            wiki, payload, related, s, include_notes=include_notes is not False
+        )
     plan, usage = complete(messages, WikiPlan, "strong", "WIKI")
     if db.is_trashed(conn, row["id"]):
         error = LLMError("整理期间材料已回收，未写入知识页；请恢复后重新整理")
@@ -590,12 +652,16 @@ def ingest_item(
     wiki.write_raw(row["id"], row["title"], row["url"] or "", content)
     result = apply_plan(
         wiki, plan, row, profile, today,
-        provenance=provenance, user_notes=learning_notes,
+        provenance=provenance, user_notes=learning_notes, include_notes=include_notes,
         bibliography=db.material_bibliography(conn, row["id"]),
+        publish=publish,
     )
     result.usage = usage
     result.calls = calls
-    db.record_ingest(conn, row["id"], result.created + result.updated, datetime.now(UTC))
+    db.record_ingest(
+        conn, row["id"], result.created + result.updated, datetime.now(UTC),
+        changes=result.changes,
+    )
     conn.execute("UPDATE items SET processing_status = 'processed' WHERE id = ?", (row["id"],))
     conn.commit()
     return result, estimate, messages

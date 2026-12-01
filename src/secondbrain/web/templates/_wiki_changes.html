@@ -1,0 +1,11 @@
+{% if pages %}
+<ul class="capture-changes">
+  {% for page in (pages[:3] if brief else pages) %}
+  <li><span class="meta">{{ {'created':'新增', 'updated':'更新'}.get(page.get('action'), '涉及') }}</span>
+    <a href="/wiki/page/{{ page.slug|urlencode }}">{{ page.title }}</a>
+    {% if page.excerpt and not brief %}<p>{{ page.excerpt }}</p>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% if brief and pages|length > 3 %}<p class="meta">共 {{ pages|length }} 个知识页</p>{% endif %}
+{% endif %}
