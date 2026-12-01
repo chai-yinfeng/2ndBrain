@@ -60,7 +60,7 @@ from secondbrain.wiki.graph import build_graph, page_connections
 from secondbrain.wiki.ingest import pending_items
 from secondbrain.wiki.lint import lint, report_sections
 from secondbrain.wiki.management import KIND_TITLES, manage_pages, removal_impact, set_kind
-from secondbrain.wiki.store import Wiki, WikiError, open_wiki
+from secondbrain.wiki.store import Page, Wiki, WikiError, open_wiki
 
 WEB_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = WEB_DIR / "templates"
@@ -259,6 +259,71 @@ def _visible_changes(wiki: Wiki, changes: dict) -> list[dict]:
         if page and page.is_visible:
             pages.append({**change, "slug": page.slug, "title": page.title})
     return pages
+
+
+def _topic_pages(wiki: Wiki) -> Iterator[Page]:
+    return (
+        page for page in wiki.pages.values()
+        if page.is_visible and page.kind in {"concept", "entity"}
+    )
+
+
+def _related_materials(wiki: Wiki, conn: sqlite3.Connection, item_id: int) -> list[dict]:
+    shared: dict[int, list[Page]] = {}
+    for page in sorted(_topic_pages(wiki), key=lambda page: page.title.casefold()):
+        sources = set(page.meta.get("sources") or [])
+        if item_id in sources:
+            for other in sources - {item_id}:
+                shared.setdefault(other, []).append(page)
+    related = db.active_material_refs(conn, set(shared))
+    related.sort(key=lambda row: len(shared[row["id"]]), reverse=True)
+    return [{"material": row, "topics": shared[row["id"]]} for row in related[:6]]
+
+
+def _review_excerpt(markdown: str) -> str:
+    # Historical excerpts are flattened Markdown, including inline heading markers.
+    text = re.sub(r"(?<!\S)#{1,6}\s+", "", markdown)
+    text = re.sub(r"!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]",
+                  lambda match: match[2] or match[1], text)
+    text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"(\*\*|__|`)(\S.*?)(?<!\s)\1", r"\2", text)
+    text = " ".join(text.split())
+    return text if len(text) <= 220 else text[:220].rstrip() + "…"
+
+
+def _review_topic_changes(wiki: Wiki, start: date, end: date) -> list[dict]:
+    since = datetime.combine(start, datetime.min.time())
+    until = datetime.combine(end, datetime.min.time())
+    topics = {page.slug: page for page in _topic_pages(wiki)}
+    grouped: dict[str, dict] = {}
+    with _conn() as conn:
+        for row in db.wiki_ingests_between(conn, since, until):
+            organized = datetime.fromisoformat(row["ts"]).astimezone()
+            changes = _visible_changes(wiki, json.loads(row["changes_json"]))
+            for change in changes:
+                slug = change["slug"]
+                if slug in topics:
+                    group = grouped.setdefault(slug, {"page": topics[slug], "changes": []})
+                    group["changes"].append({
+                        "action": change.get("action"), "material": row, "organized": organized,
+                        "excerpt": _review_excerpt(change.get("excerpt") or ""),
+                    })
+
+        sources = {
+            slug: set(topics[slug].meta.get("sources") or []) for slug in grouped
+        }
+        cutoff = db.format_time(since)
+        older = [
+            row for row in db.active_material_refs(conn, set().union(*sources.values()))
+            if row["read_at"] and row["read_at"] < cutoff
+        ]
+    for slug, group in grouped.items():
+        current = {change["material"]["item_id"] for change in group["changes"]}
+        earlier_sources = sources[slug] - current
+        group["older_materials"] = [
+            row for row in older if row["id"] in earlier_sources
+        ][:3]
+    return list(grouped.values())
 
 
 def _entry(
@@ -844,6 +909,10 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 (item_id,),
             ).fetchall()
             queued = any(r["id"] == item_id for r in db.reading_list_items(conn))
+            wiki = _wiki()
+            related_materials = [] if lifecycle.get("trashed") else _related_materials(
+                wiki, conn, item_id
+            )
         reading_record = ops.reading_record(item_id)
         prereqs = (l2 or {}).get("prerequisites", [])
         return templates.TemplateResponse(
@@ -860,7 +929,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "history": history,
                 "state": state,
                 "digests": lanes,
-                "related_prerequisites": related_prerequisites(prereqs, _wiki())[0],
+                "related_prerequisites": related_prerequisites(prereqs, wiki)[0],
+                "related_materials": related_materials,
                 "summary": summary,
                 "summary_points": _summary_points(summary, row["url"]),
                 "summary_task": tasks.get(f"summary-{item_id}"),
@@ -870,7 +940,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "hints": CostHints(_settings()),
                 "origins": origins,
                 "notes": reading_record.notes,
-                "material_page": _wiki().material_page(item_id),
+                "material_page": wiki.material_page(item_id),
                 "wiki_task": tasks.get(f"wiki-{item_id}"),
                 "queued": queued,
                 "discussion_url": reading_record.discussion_url,
@@ -2379,14 +2449,14 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         if not 2 <= target.year <= 9998:
             raise HTTPException(422, "日期超出回顾范围")
         start = target - timedelta(days=target.weekday())
+        end = start + timedelta(days=7)
         rows = _review_rows(start, 7)
         wiki = _wiki()
         selected_ids = {row["id"] for row in rows}
         references = {item_id: [] for item_id in selected_ids}
-        for page in sorted(wiki.pages.values(), key=lambda page: page.title.casefold()):
-            if page.is_visible and page.kind in {"concept", "entity"}:
-                for item_id in set(page.meta.get("sources") or []) & selected_ids:
-                    references[item_id].append(page)
+        for page in sorted(_topic_pages(wiki), key=lambda page: page.title.casefold()):
+            for item_id in set(page.meta.get("sources") or []) & selected_ids:
+                references[item_id].append(page)
         groups: dict[date, list] = {}
         for row in rows:
             registered = datetime.fromisoformat(row["read_at"]).astimezone()
@@ -2402,13 +2472,12 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "url": safe_url(row["url"]),
                 "pdf": resource if (resource or "").lower().endswith(".pdf") else None,
                 "references": references[row["id"]],
-                "changes": _visible_changes(wiki, json.loads(row["changes_json"]))
-                if row["changes_json"] else [],
             })
         last_week = today - timedelta(days=7 + today.weekday())
         return templates.TemplateResponse(request, "reading_review.html", {
-            "groups": groups, "start": start, "end": start + timedelta(days=6),
-            "prev_week": start - timedelta(days=7), "next_week": start + timedelta(days=7),
+            "groups": groups, "start": start, "end": end - timedelta(days=1),
+            "topic_changes": _review_topic_changes(wiki, start, end),
+            "prev_week": start - timedelta(days=7), "next_week": end,
             "today": today, "last_week": last_week, "count": len(rows),
         })
 

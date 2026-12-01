@@ -74,6 +74,20 @@
   </section>
   {% endif %}
 
+  {% if related_materials %}
+  <section class="panel" aria-labelledby="related-materials-title">
+    <h2 id="related-materials-title">相关材料</h2>
+    <ul class="related-materials">
+      {% for entry in related_materials %}
+      <li>
+        <a href="/item/{{ entry.material.id }}">{{ entry.material.title }}</a>
+        <p class="meta">共同主题 {% for topic in entry.topics %}<a href="/wiki/page/{{ topic.slug|urlencode }}">{{ topic.title }}</a>{% if not loop.last %}、{% endif %}{% endfor %}</p>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
   {% if not lifecycle.trashed %}
   <details class="panel">
     <summary>辅助分析与历史反馈（不影响阅读登记）</summary>

@@ -8,7 +8,7 @@
   </div>
 </header>
 <nav class="subnav" aria-label="回顾视图"><a href="/wiki/reading-review" aria-current="page">已读</a><a href="/later">待读</a></nav>
-<p class="meta">沿着已读登记，回看材料、整理摘要与引用它们的知识页。</p>
+<p class="meta">回看这周读了什么，以及整理时更新了哪些主题。</p>
 <div class="review-controls">
   <nav class="toolbar" aria-label="回顾周次">
     <a class="fb" href="/wiki/reading-review?week={{ prev_week }}">前一周</a>
@@ -24,6 +24,32 @@
 </div>
 <h2 class="review-period"><time datetime="{{ start }}">{{ start.strftime('%Y年%m月%d日') }}</time> 至
   <time datetime="{{ end }}">{{ end.strftime('%m月%d日') }}</time><small>{{ count }} 份已读登记</small></h2>
+<section class="review-topics panel" aria-labelledby="review-topics-title">
+  <header class="toolbar">
+    <h3 id="review-topics-title">这周更新的主题</h3>
+    <a href="/wiki/sync" class="fb small">预览待整理材料</a>
+  </header>
+  {% for topic in topic_changes %}
+  <article class="review-topic">
+    <h4><a href="/wiki/page/{{ topic.page.slug|urlencode }}">{{ topic.page.title }}</a></h4>
+    <ul class="review-topic-changes">
+    {% for change in topic.changes %}
+      <li>
+        <p class="meta"><time datetime="{{ change.organized.isoformat() }}">{{ change.organized.strftime('%m月%d日') }}</time> · {{ {'created':'新增主题', 'updated':'更新主题'}.get(change.action, '涉及主题') }}</p>
+        {% if change.excerpt %}<p class="review-summary">{{ change.excerpt }}</p>{% endif %}
+        <p class="review-topic-source"><span class="meta">整理材料</span> <a href="/item/{{ change.material.item_id }}">{{ change.material.title }}</a></p>
+      </li>
+    {% endfor %}
+    </ul>
+    {% if topic.older_materials %}
+    <p class="meta">这个主题以前读过的材料</p>
+    <ul class="review-references">{% for material in topic.older_materials %}<li><a href="/item/{{ material.id }}">{{ material.title }}</a></li>{% endfor %}</ul>
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="meta">这一周没有记录到已整理的主题变更。</p>
+  {% endfor %}
+</section>
 {% for day, entries in groups.items() %}
 <section class="review-day" aria-labelledby="day-{{ day }}">
   <header>
@@ -49,7 +75,7 @@
       {% if row.content_completeness != 'missing' and not entry.pdf %}<a href="/item/{{ row.id }}?original=1#original">查看已保存内容</a>{% endif %}
       {% if row.content_completeness in ('missing', 'abstract', 'partial') %}<a href="/item/{{ row.id }}#complete">补充正文或 PDF</a>{% endif %}
     </div>
-    {% if page or entry.references or entry.changes %}
+    {% if page or entry.references %}
     <div class="review-knowledge">
       {% if page %}
         {% if page.meta.summary %}
@@ -62,11 +88,6 @@
       {% if entry.references %}
         <p class="meta">引用此材料的知识页</p>
         <ul class="review-references">{% for related in entry.references %}<li><a href="/wiki/page/{{ related.slug|urlencode }}">{{ related.title }}</a></li>{% endfor %}</ul>
-      {% endif %}
-      {% if entry.changes %}
-      <details><summary>最近一次整理的改动</summary>
-        {% with pages=entry.changes %}{% include "_wiki_changes.html" %}{% endwith %}
-      </details>
       {% endif %}
     </div>
     {% else %}

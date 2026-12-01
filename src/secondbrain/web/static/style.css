@@ -108,6 +108,20 @@ p { margin: 8px 0 14px; }
 .review-controls [aria-current="page"] { background: var(--accent-bg); border-color: var(--accent); }
 .review-period { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
 .review-period small { margin-inline-start: 8px; }
+.review-topics { margin-block: 16px 24px; overflow-wrap: anywhere; }
+.review-topics > header { justify-content: space-between; }
+.review-topics h3, .review-topic h4 { margin: 0; }
+.review-topics > p { margin-block: 8px 0; }
+.review-topic { border-block-start: 1px solid var(--border); margin-block-start: 12px;
+  padding-block-start: 12px; }
+.review-topic-changes, .related-materials { list-style: none; padding: 0; margin: 8px 0; }
+.review-topic-changes > li { border-inline-start: 2px solid var(--border); padding-inline-start: 12px;
+  margin-block: 8px; }
+.review-topic-source, .related-materials .meta { margin: 2px 0; }
+.review-topic a, .related-materials a { text-decoration: underline; text-underline-offset: 3px; }
+.related-materials { overflow-wrap: anywhere; }
+.related-materials li + li { border-block-start: 1px solid var(--border); margin-block-start: 8px;
+  padding-block-start: 8px; }
 .review-day { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(0, 5fr); gap: 20px;
   border-block-start: 1px solid var(--border); padding-block: 18px; }
 .review-day header .fb { margin-block-start: 6px; }

@@ -407,7 +407,7 @@ def test_copied_v11_migration_only_queues_latest_later_and_preserves_records(wor
     for item_id in range(1, 6):
         add_material(key=f"legacy-{item_id}", body=BODY + str(item_id), conn=conn)
     for table in (
-        "material_merges", "material_aliases", "material_lifecycle",
+        "wiki_ingest_history", "material_merges", "material_aliases", "material_lifecycle",
         "source_analyses", "source_catalog_hidden", "reading_list",
     ):
         conn.execute(f"DROP TABLE {table}")

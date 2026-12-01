@@ -348,6 +348,18 @@ MIGRATIONS: list[str] = [
     """,
     # v16：保留最近一次实际整理的摘要、知识页变动及正文摘录。
     "ALTER TABLE wiki_ingests ADD COLUMN changes_json TEXT;",
+    # v17：保留每次实际整理，供按知识变动日期回顾。
+    """
+    CREATE TABLE wiki_ingest_history (
+        id INTEGER PRIMARY KEY,
+        item_id INTEGER NOT NULL REFERENCES items(id),
+        ts TEXT NOT NULL,
+        changes_json TEXT NOT NULL
+    );
+    CREATE INDEX idx_wiki_ingest_history_ts ON wiki_ingest_history(ts);
+    INSERT INTO wiki_ingest_history (item_id, ts, changes_json)
+        SELECT item_id, ts, changes_json FROM wiki_ingests WHERE changes_json IS NOT NULL;
+    """,
 ]
 
 # 文章反馈（ADR 0013）：反馈类型 → 按钮文字（顺序即页面上的按钮顺序）。
@@ -1177,10 +1189,9 @@ def reading_review_items(
         """
         SELECT i.id, i.title, i.url, i.read_at, i.source_id, s.type AS source_type,
                i.doi, i.arxiv_id, i.extract_method, i.content_completeness,
-               i.processing_status, i.resource_path, w.changes_json
+               i.processing_status, i.resource_path
         FROM items i
         LEFT JOIN material_lifecycle m ON m.item_id = i.id
-        LEFT JOIN wiki_ingests w ON w.item_id = i.id
         LEFT JOIN sources s ON s.id = i.source_id
         WHERE i.reading_state = 'read' AND i.read_at >= ? AND i.read_at < ?
           AND COALESCE(m.trashed, 0) = 0
@@ -1217,12 +1228,51 @@ def record_ingest(
     *, changes: dict | None = None,
 ) -> None:
     require_canonical(conn, item_id)
+    stamp = format_time(ts)
+    change_data = json.dumps(changes, ensure_ascii=False) if changes else None
     conn.execute(
         "INSERT OR REPLACE INTO wiki_ingests (item_id, ts, pages, changes_json)"
         " VALUES (?, ?, ?, ?)",
-        (item_id, format_time(ts), json.dumps(pages, ensure_ascii=False),
-         json.dumps(changes, ensure_ascii=False) if changes else None),
+        (item_id, stamp, json.dumps(pages, ensure_ascii=False), change_data),
     )
+    if change_data is not None:
+        conn.execute(
+            "INSERT INTO wiki_ingest_history (item_id, ts, changes_json) VALUES (?, ?, ?)",
+            (item_id, stamp, change_data),
+        )
+
+
+def wiki_ingests_between(
+    conn: sqlite3.Connection, start: datetime, end: datetime
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT w.item_id, w.ts, w.changes_json, i.title
+        FROM wiki_ingest_history w JOIN items i ON i.id = w.item_id
+        LEFT JOIN material_lifecycle m ON m.item_id = i.id
+        WHERE w.ts >= ? AND w.ts < ? AND i.reading_state = 'read'
+          AND COALESCE(m.trashed, 0) = 0
+          AND w.item_id NOT IN (SELECT alias_id FROM material_aliases)
+        ORDER BY w.ts DESC, w.id DESC
+        """,
+        (format_time(start), format_time(end)),
+    ).fetchall()
+
+
+def active_material_refs(conn: sqlite3.Connection, item_ids: set[int]) -> list[sqlite3.Row]:
+    if not item_ids:
+        return []
+    return conn.execute(
+        """
+        SELECT i.id, i.title, i.read_at FROM items i
+        LEFT JOIN material_lifecycle m ON m.item_id = i.id
+        WHERE i.id IN (SELECT value FROM json_each(?))
+          AND COALESCE(m.trashed, 0) = 0
+          AND i.id NOT IN (SELECT alias_id FROM material_aliases)
+        ORDER BY i.read_at DESC, i.id DESC
+        """,
+        (json.dumps(sorted(item_ids)),),
+    ).fetchall()
 
 
 def recent_ingests(conn: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:

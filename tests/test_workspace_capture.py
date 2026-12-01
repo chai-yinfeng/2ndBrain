@@ -64,4 +64,4 @@ def test_save_queue_curate_and_review(monkeypatch):
 
         client.post(f"/item/{material}/reading", data={"state": "read"})
         review = client.get("/wiki/reading-review").text
-        assert f"/item/{material}" in review and "最近一次整理的改动" in review
+        assert f"/item/{material}" in review and "新增主题" in review

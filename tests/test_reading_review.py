@@ -81,3 +81,77 @@ def test_reading_review_includes_local_materials_and_current_wiki_provenance():
         assert client.get("/wiki/reading-review?week=invalid").status_code == 422
     with closing(db.connect()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM llm_calls").fetchone()[0] == 0
+
+
+def test_review_keeps_topic_changes_by_organization_week_and_links_older_reading():
+    old = add("Earlier reading on memory", text="How to recover an earlier conversation.")
+    new = add("New reading on memory", text="How to update a wiki from new sources.")
+    removed = add("Recycled memory source", text="This source should not appear in the review.")
+    wiki = open_wiki(config.wiki_dir(), config.raw_dir())
+    wiki.save_page(Page("agent-memory", {
+        **new_meta("Agent Memory", "concept", MONDAY), "sources": [old, new, removed],
+    }, "# Agent Memory"))
+    wiki.save_page(Page("draft-memory", {
+        **new_meta("Unpublished interpretation", "concept", MONDAY),
+        "sources": [new], "knowledge_status": "draft",
+    }, "# Draft"))
+    with closing(db.connect()) as conn:
+        db.mark_read(conn, old, datetime(2026, 11, 4, 12))
+        db.mark_read(conn, new, datetime(2026, 11, 20, 12))
+        db.mark_read(conn, removed, datetime(2026, 11, 5, 12))
+        conn.execute(
+            "INSERT INTO material_lifecycle (item_id, trashed, updated_at) VALUES (?, 1, ?)",
+            (removed, db.format_time(datetime(2026, 11, 5, 13))),
+        )
+        for stamp, excerpt in (
+            (datetime(2026, 11, 23), "### New evidence about [[wiki|wiki maintenance]]."),
+            (datetime(2026, 11, 30), "A later clarification about retrieval."),
+        ):
+            db.record_ingest(conn, new, ["agent-memory", "draft-memory"], stamp, changes={
+                "pages": [
+                    {"slug": "agent-memory", "action": "updated", "excerpt": excerpt},
+                    {"slug": "draft-memory", "action": "created", "excerpt": "Draft detail"},
+                ],
+            })
+        conn.commit()
+
+    with TestClient(create_app()) as client:
+        response = client.get("/wiki/reading-review?week=2026-11-25")
+        assert response.status_code == 200
+        assert "0 份已读登记" in response.text
+        assert "New evidence about wiki maintenance." in response.text
+        assert "[[wiki|" not in response.text
+        assert "A later clarification about retrieval." not in response.text
+        assert "Draft detail" not in response.text
+        assert f'href="/item/{new}">New reading on memory</a>' in response.text
+        assert f'href="/item/{old}">Earlier reading on memory</a>' in response.text
+        assert "Recycled memory source" not in response.text
+
+        later = client.get("/wiki/reading-review?week=2026-12-01").text
+        assert "A later clarification about retrieval." in later
+        assert "New evidence about wiki maintenance." not in later
+        detail = client.get(f"/item/{new}").text
+        assert "相关材料" in detail
+        assert f'href="/item/{old}">Earlier reading on memory</a>' in detail
+        assert '共同主题 <a href="/wiki/page/agent-memory">Agent Memory</a>' in detail
+        assert "Recycled memory source" not in detail
+    with closing(db.connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM llm_calls").fetchone()[0] == 0
+
+
+def test_topic_history_migration_copies_available_latest_change():
+    item = add("Existing source", text="A source already organized before this upgrade.")
+    with closing(db.connect()) as conn:
+        db.mark_read(conn, item, datetime(2026, 11, 22))
+        db.record_ingest(conn, item, ["existing-topic"], datetime(2026, 11, 23), changes={
+            "pages": [{"slug": "existing-topic", "action": "updated", "excerpt": "Old excerpt"}],
+        })
+        conn.execute("DROP TABLE wiki_ingest_history")
+        conn.execute("PRAGMA user_version = 16")
+        conn.commit()
+    for _ in range(2):
+        with closing(db.connect()) as conn:
+            rows = db.wiki_ingests_between(conn, datetime(2026, 11, 23), datetime(2026, 11, 30))
+            assert len(rows) == 1
+            assert rows[0]["item_id"] == item
+            assert "Old excerpt" in rows[0]["changes_json"]
