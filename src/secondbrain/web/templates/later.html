@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_material_links.html" import material_title, material_more %}
 {% block title %}阅读列表 · Second Brain{% endblock %}
 {% block content %}
 <div class="page-header">
@@ -13,19 +14,16 @@
 </div>
 <form id="reading-manage" method="post" action="/reading/remove" class="toolbar"><button class="fb" type="submit">移出所选</button><span class="help">只移出阅读列表，保留材料和学习记录。</span></form>
 <div class="compact-list" id="reading-list">
-{% for r in rows %}
+{% for r in rows %}{% set links = destinations[r.id] %}
 <article class="list-row" data-item-id="{{ r.id }}" data-filter-row data-filter-text="{{ r.title }} {{ r.source_id or '主动添加' }}">
   <input type="checkbox" name="item_ids" value="{{ r.id }}" form="reading-manage" aria-label="选择 {{ r.title }}">
   <div class="row-main">
-    <h3><a href="/item/{{ r.id }}">{{ r.title }}</a>{% if r.id in incomplete %}<span class="tag warn">正文待补充</span>{% endif %}</h3>
+    <h3>{{ material_title(links, r.title) }}{% if r.id in incomplete %}<span class="tag warn">正文待补充</span>{% endif %}</h3>
     <p class="meta">{{ r.source_id or "主动添加" }}<span aria-hidden="true"> · </span>{{ r.added_at[:10] }} 加入</p>
   </div>
   <div class="row-actions">
-    {% if r.url %}<a class="fb ghost small" href="{{ r.url }}" target="_blank" rel="noopener">原站 ↗</a>{% endif %}
     {% with item_id=r.id, return_to="later" %}{% include "_mark_read.html" %}{% endwith %}
-    <details class="row-menu"><summary class="fb small" aria-label="{{ r.title }}：更多操作">···</summary>
-      <div><a href="/item/{{ r.id }}">材料与学习记录</a><form method="post" action="/reading/{{ r.id }}/remove"><button type="submit">移出清单（保留材料）</button></form></div>
-    </details>
+    {% call material_more(links, r.title) %}<form method="post" action="/reading/{{ r.id }}/remove"><button type="submit">移出清单（保留材料）</button></form>{% endcall %}
   </div>
 </article>
 {% else %}<div class="empty"><p>还没有待读材料。</p><a class="fb" href="/?state=later">加入待读</a></div>{% endfor %}

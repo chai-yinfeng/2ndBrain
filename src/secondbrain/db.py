@@ -1028,7 +1028,7 @@ def item_exists(conn: sqlite3.Connection, item_id: int) -> bool:
 def reading_list_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """用户显式维护的清单；订阅、抓取和偏好状态不决定成员资格。"""
     return conn.execute(
-        """SELECT i.id, i.title, i.url, i.source_id, r.added_at,
+        """SELECT i.id, i.title, i.url, i.source_id, i.resource_path, r.added_at,
                   length(COALESCE(NULLIF(i.original_text, ''), i.content)) AS content_len,
                   i.reading_state, i.processing_status
            FROM reading_list r JOIN items i ON i.id = r.item_id
@@ -1247,7 +1247,7 @@ def wiki_ingests_between(
 ) -> list[sqlite3.Row]:
     return conn.execute(
         """
-        SELECT w.item_id, w.ts, w.changes_json, i.title
+        SELECT w.item_id, w.ts, w.changes_json, i.title, i.url, i.resource_path
         FROM wiki_ingest_history w JOIN items i ON i.id = w.item_id
         LEFT JOIN material_lifecycle m ON m.item_id = i.id
         WHERE w.ts >= ? AND w.ts < ? AND i.reading_state = 'read'
@@ -1264,7 +1264,7 @@ def active_material_refs(conn: sqlite3.Connection, item_ids: set[int]) -> list[s
         return []
     return conn.execute(
         """
-        SELECT i.id, i.title, i.read_at FROM items i
+        SELECT i.id, i.title, i.url, i.resource_path, i.read_at FROM items i
         LEFT JOIN material_lifecycle m ON m.item_id = i.id
         WHERE i.id IN (SELECT value FROM json_each(?))
           AND COALESCE(m.trashed, 0) = 0

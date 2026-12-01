@@ -97,6 +97,7 @@ def test_explicit_queue_is_independent_of_unrelated_preferences(workflow):
         row, = db.reading_list_items(conn)
         assert dict(row) == {
             "id": item_id, "title": "KV cache reading", "url": "", "source_id": None,
+            "resource_path": db.item_detail(conn, item_id)["resource_path"],
             "added_at": db.format_time(NOW), "content_len": len(BODY),
             "reading_state": "unread", "processing_status": "pending",
         }

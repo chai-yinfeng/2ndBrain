@@ -18,7 +18,7 @@ from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import (
@@ -216,7 +216,10 @@ def _source_links(page, conn: sqlite3.Connection) -> list[dict]:
     for item_id in dict.fromkeys(ids):
         row = db.item_detail(conn, int(item_id))
         if row is not None:
-            result.append({"id": item_id, "title": row["title"]})
+            result.append({
+                "id": item_id, "title": row["title"],
+                "links": _material_destinations(item_id, row["url"], row["resource_path"]),
+            })
     return result
 
 
@@ -226,8 +229,12 @@ def _graph_data(wiki: Wiki, *, include_drafts: bool = False) -> dict:
         for node in graph["nodes"]:
             page = wiki.pages[node["id"]]
             node["type"] = _page_kind(page, conn)
-            node["source_titles"] = {
-                source["id"]: source["title"] for source in _source_links(page, conn)
+            sources = _source_links(page, conn)
+            node["source_titles"] = {source["id"]: source["title"] for source in sources}
+            node["source_links"] = {
+                source["id"]: {"href": source["links"]["primary"],
+                               "external": source["links"]["external"]}
+                for source in sources
             }
     return graph
 
@@ -269,6 +276,21 @@ def _topic_pages(wiki: Wiki) -> Iterator[Page]:
     )
 
 
+def _material_destinations(
+    item_id: int, url: str | None, resource: str | None, page: Page | None = None,
+) -> dict:
+    original = safe_url(url)
+    details = f"/item/{item_id}"
+    pdf = f"/vault/{quote(resource)}" if resource and resource.lower().endswith(".pdf") else None
+    saved = pdf or f"{details}?original=1"
+    knowledge = f"/wiki/page/{quote(page.slug)}" if page else None
+    return {
+        "primary": knowledge or original or saved,
+        "external": bool(original and not knowledge),
+        "original": original, "saved": saved, "pdf": pdf, "details": details,
+    }
+
+
 def _review_material_groups(wiki: Wiki, rows: list[sqlite3.Row]) -> dict[date, list[dict]]:
     references = {row["id"]: [] for row in rows}
     for page in sorted(_topic_pages(wiki), key=lambda page: page.title.casefold()):
@@ -278,16 +300,15 @@ def _review_material_groups(wiki: Wiki, rows: list[sqlite3.Row]) -> dict[date, l
     for row in rows:
         registered = datetime.fromisoformat(row["read_at"]).astimezone()
         page = _review_material_page(wiki, row["id"])
-        resource = row["resource_path"]
-        pdf = resource if (resource or "").lower().endswith(".pdf") else None
+        links = _material_destinations(row["id"], row["url"], row["resource_path"], page)
         kind = page.kind if page else classify_material(row)
-        if kind == "other" and pdf:
+        if kind == "other" and links["pdf"]:
             kind = "pdf"
         elif kind == "other" and row["extract_method"] == "manual_text":
             kind = "text"
         groups.setdefault(registered.date(), []).append({
             "row": row, "registered": registered, "page": page, "kind": kind,
-            "url": safe_url(row["url"]), "pdf": pdf, "references": references[row["id"]],
+            "links": links, "references": references[row["id"]],
         })
     return groups
 
@@ -301,7 +322,15 @@ def _related_materials(wiki: Wiki, conn: sqlite3.Connection, item_id: int) -> li
                 shared.setdefault(other, []).append(page)
     related = db.active_material_refs(conn, set(shared))
     related.sort(key=lambda row: len(shared[row["id"]]), reverse=True)
-    return [{"material": row, "topics": shared[row["id"]]} for row in related[:6]]
+    return [
+        {
+            "material": row, "topics": shared[row["id"]],
+            "links": _material_destinations(
+                row["id"], row["url"], row["resource_path"], _review_material_page(wiki, row["id"]),
+            ),
+        }
+        for row in related[:6]
+    ]
 
 
 def _review_excerpt(markdown: str) -> str:
@@ -315,39 +344,57 @@ def _review_excerpt(markdown: str) -> str:
     return text if len(text) <= 220 else text[:220].rstrip() + "…"
 
 
-def _review_topic_changes(wiki: Wiki, start: date, end: date) -> list[dict]:
+def _review_topic_changes(wiki: Wiki, start: date, end: date) -> dict[date, list[dict]]:
     since = datetime.combine(start, datetime.min.time())
     until = datetime.combine(end, datetime.min.time())
     topics = {page.slug: page for page in _topic_pages(wiki)}
-    grouped: dict[str, dict] = {}
+    grouped: dict[date, dict[str, dict]] = {}
+    used_topics: set[str] = set()
     with _conn() as conn:
         for row in db.wiki_ingests_between(conn, since, until):
             organized = datetime.fromisoformat(row["ts"]).astimezone()
+            item_id = row["item_id"]
+            links = _material_destinations(
+                item_id, row["url"], row["resource_path"], _review_material_page(wiki, item_id),
+            )
             changes = _visible_changes(wiki, json.loads(row["changes_json"]))
             for change in changes:
                 slug = change["slug"]
                 if slug in topics:
-                    group = grouped.setdefault(slug, {"page": topics[slug], "changes": []})
+                    used_topics.add(slug)
+                    day = grouped.setdefault(organized.date(), {})
+                    group = day.setdefault(slug, {"page": topics[slug], "changes": []})
                     group["changes"].append({
                         "action": change.get("action"), "material": row, "organized": organized,
-                        "excerpt": _review_excerpt(change.get("excerpt") or ""),
+                        "excerpt": _review_excerpt(change.get("excerpt") or ""), "links": links,
                     })
 
         sources = {
-            slug: set(topics[slug].meta.get("sources") or []) for slug in grouped
+            slug: set(topics[slug].meta.get("sources") or []) for slug in used_topics
         }
-        cutoff = db.format_time(since)
-        older = [
-            row for row in db.active_material_refs(conn, set().union(*sources.values()))
-            if row["read_at"] and row["read_at"] < cutoff
-        ]
-    for slug, group in grouped.items():
-        current = {change["material"]["item_id"] for change in group["changes"]}
-        earlier_sources = sources[slug] - current
-        group["older_materials"] = [
-            row for row in older if row["id"] in earlier_sources
-        ][:3]
-    return list(grouped.values())
+        until_stamp = db.format_time(until)
+        older = {
+            row["id"]: row
+            for row in db.active_material_refs(conn, set().union(*sources.values()))
+            if row["read_at"] and row["read_at"] < until_stamp
+        }
+    older_links = {
+        item_id: _material_destinations(
+            item_id, row["url"], row["resource_path"], _review_material_page(wiki, item_id),
+        )
+        for item_id, row in older.items()
+    }
+    for date_key, day in grouped.items():
+        cutoff = db.format_time(datetime.combine(date_key, datetime.min.time()))
+        for slug, group in day.items():
+            current = {change["material"]["item_id"] for change in group["changes"]}
+            earlier_sources = sources[slug] - current
+            group["older_materials"] = [
+                {"title": row["title"], "links": older_links[item_id]}
+                for item_id, row in older.items()
+                if item_id in earlier_sources and row["read_at"] < cutoff
+            ][:3]
+    return {day: list(groups.values()) for day, groups in grouped.items()}
 
 
 def _entry(
@@ -748,10 +795,19 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 row["id"]: db.material_bibliography(conn, row["id"]) for row in rows[:50]
             }
         forms = {row["id"]: _material_form(row, bibliographies[row["id"]]) for row in rows[:50]}
+        wiki = _wiki()
+        destinations = {
+            row["id"]: _material_destinations(
+                row["id"], row["url"], row["resource_path"],
+                None if row["is_trashed"] else _review_material_page(wiki, row["id"]),
+            )
+            for row in rows[:50]
+        }
         return templates.TemplateResponse(
             request, "materials.html",
             {**filters, "rows": rows[:50], "offset": offset,
              "bibliographies": bibliographies, "material_forms": forms,
+             "destinations": destinations,
              "next_offset": offset + 50 if len(rows) > 50 else None,
              "filter_url": materials_location(request.query_params),
              "notice": request.query_params.get("notice", "")},
@@ -902,13 +958,22 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
 
     @app.get("/item/{item_id}", response_class=HTMLResponse)
     def item(request: Request, item_id: int) -> HTMLResponse:
+        show_original = request.query_params.get("original") == "1"
         with _conn() as conn:
             canonical_id = db.resolve_material_id(conn, item_id)
             if canonical_id != item_id:
-                return RedirectResponse(f"/item/{canonical_id}", status_code=307)
+                query = "?original=1" if show_original else ""
+                return RedirectResponse(f"/item/{canonical_id}{query}", status_code=307)
             row = db.item_detail(conn, item_id)
             if row is None:
                 raise HTTPException(404, "条目不存在")
+            links = _material_destinations(item_id, row["url"], row["resource_path"])
+            if show_original:
+                if links["pdf"]:
+                    return RedirectResponse(links["pdf"], status_code=307)
+                return templates.TemplateResponse(
+                    request, "item_original.html", {"item": row, "links": links},
+                )
             lifecycle = db.lifecycle_states(conn).get(item_id, {})
             bibliography = db.material_bibliography(conn, item_id)
             l1 = db.item_assessment(conn, item_id, "L1")
@@ -968,12 +1033,13 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "wiki_task": tasks.get(f"wiki-{item_id}"),
                 "queued": queued,
                 "discussion_url": reading_record.discussion_url,
+                "discussion_link": safe_url(reading_record.discussion_url),
                 "reading_revision": reading_record.revision,
                 "notes_saved": request.query_params.get("notes_saved") == "1",
                 "edit_notes": request.query_params.get("edit_notes") == "1",
                 "organize_requested": request.query_params.get("organize") == "1",
                 "completed": request.query_params.get("completed") == "1",
-                "safe_item_url": safe_url(row["url"]),
+                "links": links,
             },
         )
 
@@ -1551,8 +1617,13 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         with _conn() as conn:
             rows = db.reading_list_items(conn)
             incomplete = db.incomplete_ids(conn)
+        destinations = {
+            row["id"]: _material_destinations(row["id"], row["url"], row["resource_path"])
+            for row in rows
+        }
         return templates.TemplateResponse(
-            request, "later.html", {"rows": rows, "incomplete": incomplete}
+            request, "later.html",
+            {"rows": rows, "incomplete": incomplete, "destinations": destinations},
         )
 
     @app.post("/reading/{item_id}/add")

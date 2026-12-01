@@ -327,7 +327,12 @@
       for (const sid of sourceIds) {
         const link = document.createElement("a");
         link.className = "fb";
-        link.href = `/item/${encodeURIComponent(sid)}`;
+        const destination = node.source_links?.[sid];
+        link.href = destination?.href || `/item/${encodeURIComponent(sid)}`;
+        if (destination?.external) {
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
         link.textContent = (node.source_titles || {})[sid] || "来源材料";
         sources.append(link);
       }

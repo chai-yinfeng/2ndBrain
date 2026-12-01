@@ -29,13 +29,14 @@ def test_mark_read_one_click_and_save_pair_with_stale_rejection(environment):
         result = client.post(f"/item/{iid}/reading", data={"state": "read", "return_to": "later"})
         assert result.url.path == "/later" and f'data-item-id="{iid}"' not in result.text
         page = client.get(f"/item/{iid}").text
-        assert '<details id="notes">' in page
+        assert '<section id="notes" class="panel">' in page
         notes_url = f"/item/{iid}/notes"
         saved = client.post(notes_url, data={
             "revision": _revision(page), "notes": "current notes",
             "discussion_url": "https://chat.example/current",
         })
-        assert '<details id="notes" open>' in saved.text and "已保存到本地" in saved.text
+        assert '<p class="material-note">current notes</p>' in saved.text
+        assert "已保存到本地" in saved.text and "打开外部讨论" in saved.text
         stale = client.post(notes_url, data={
             "revision": _revision(page), "notes": "stale draft",
             "discussion_url": "https://chat.example/stale",
