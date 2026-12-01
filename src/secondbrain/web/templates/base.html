@@ -15,7 +15,8 @@
   {% set review_active = path in ['/later', '/wiki/reading-review'] %}
   {% set add_active = path == '/' or path.startswith('/capture/') or path in ['/add', '/quick-capture'] or path.startswith('/papers/') %}
   {% set knowledge_active = path.startswith('/wiki') and not review_active %}
-  {% set section = '添加' if add_active else '回顾' if review_active else '知识库' if knowledge_active else '设置与管理' if path == '/ops' else '' %}
+  {% set sources_active = path == '/sources' or path.startswith('/sources/') %}
+  {% set section = '添加' if add_active else '回顾' if review_active else '知识库' if knowledge_active else '信源' if sources_active else '设置与管理' if path == '/ops' else '' %}
   <aside class="app-sidebar" id="app-sidebar" aria-label="工作空间导航">
     <div class="sidebar-brand">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">S</span>Second Brain</a>
@@ -26,7 +27,8 @@
         {% for href, label, icon, active in [
           ('/', '添加', 'M12 5v14 M5 12h14', add_active),
           ('/wiki/reading-review', '回顾', 'M3 12a9 9 0 1 0 2-6 M3 4v5h5 M12 7v5l3 2', review_active),
-          ('/wiki', '知识库', 'M12 5C8 2 4 3 3 4v15c3-2 6-1 9 1 3-2 6-3 9-1V4c-3-2-6-1-9 1z M12 5v15', knowledge_active)
+          ('/wiki', '知识库', 'M12 5C8 2 4 3 3 4v15c3-2 6-1 9 1 3-2 6-3 9-1V4c-3-2-6-1-9 1z M12 5v15', knowledge_active),
+          ('/sources', '信源', 'M5 11a8 8 0 0 1 8 8 M5 4a15 15 0 0 1 15 15 M5 19h.01', sources_active)
         ] %}
         <a href="{{ href }}" class="nav-link{% if active %} active{% endif %}"{% if active %} aria-current="{{ 'page' if path == href else 'location' }}"{% endif %}>
           <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="{{ icon }}"/></svg>{{ label }}
