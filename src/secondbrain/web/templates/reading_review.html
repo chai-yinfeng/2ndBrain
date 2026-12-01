@@ -9,7 +9,7 @@
 <header class="page-header">
   <div><h1>阅读回顾</h1></div>
   <div class="page-actions">
-    {% if view == 'concepts' %}<a href="/wiki/sync" class="fb">预览待整理材料</a>{% endif %}
+    {% if view == 'concepts' %}<a href="/wiki/sync?week={{ start }}" class="fb">预览待整理材料</a>{% endif %}
     <a class="fb primary" href="/?state=read">记录已读</a>
   </div>
 </header>

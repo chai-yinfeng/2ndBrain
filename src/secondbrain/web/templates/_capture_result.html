@@ -18,7 +18,7 @@
   <h2>{{ '已整理' if result.capture_ai == 'done' else '已保存' }}</h2>
   <div class="toolbar">
     <a class="fb" href="/item/{{ item_id }}">查看材料</a>
-    {% if result.capture_read %}<a href="/wiki/reading-review">回顾已读</a>
+    {% if result.capture_read %}<a href="/wiki/reading-review?view=materials">回顾已读</a>
     {% elif result.capture_state == 'later' %}<a href="/later">查看待读</a>
     {% else %}
     <form action="/item/{{ item_id }}/reading" method="post">
@@ -38,7 +38,9 @@
   {% endif %}
 {% else %}
   <p class="refresh">{{ result.message or ((result.results[0].message if result.results else '') or '这次没能保存材料。') }}</p>
-  <a href="/">返回添加</a>
+  {% if result.capture_url %}<a href="/?remedy=1&amp;url={{ result.capture_url|urlencode }}{% if result.capture_state in ('read', 'later') %}&amp;state={{ result.capture_state }}{% endif %}">粘贴正文或上传 PDF</a>
+  {% elif result.capture_mode == 'paper' %}<a href="/?paper=1{% if result.capture_state in ('read', 'later') %}&amp;state={{ result.capture_state }}{% endif %}">重新输入论文名</a>
+  {% else %}<a href="/">返回添加材料</a>{% endif %}
 {% endif %}
 {% if task.error or (result.ingest and result.ingest.errors) %}
 <details><summary>查看原因</summary>

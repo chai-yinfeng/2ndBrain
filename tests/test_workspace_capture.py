@@ -65,3 +65,29 @@ def test_save_queue_curate_and_review(monkeypatch):
         client.post(f"/item/{material}/reading", data={"state": "read"})
         review = client.get("/wiki/reading-review").text
         assert f"/wiki/page/material-{material}" in review and "新增主题" in review
+
+
+def test_legacy_add_pages_and_secondary_navigation_use_the_main_workspace():
+    with TestClient(create_app()) as client:
+        assert client.get("/add", follow_redirects=False).headers["location"] == "/"
+        old_paper = client.get("/quick-capture?mode=paper", follow_redirects=False)
+        assert old_paper.headers["location"] == "/?state=read&paper=1"
+        assert 'name="query"' in client.get(old_paper.headers["location"]).text
+        assert '<details id="batch-import" class="capture-batch" open>' in client.get(
+            "/?batch=1"
+        ).text
+
+        for path, target in (("/later", "/later"), ("/materials", "/materials")):
+            html = client.get(path).text
+            assert 'aria-label="阅读列表视图"' in html
+            assert f'href="{target}" aria-current="page"' in html
+            assert 'href="/add"' not in html
+
+        week = "2026-11-23"
+        review = client.get(f"/wiki/reading-review?week={week}").text
+        assert f'href="/wiki/sync?week={week}"' in review
+        preview = client.get(f"/wiki/sync?week={week}").text
+        assert f'href="/wiki/reading-review?week={week}">返回回顾' in preview
+        assert f'action="/wiki/sync?week={week}"' in preview
+        assert 'href="/materials"' not in preview
+        assert 'href="/wiki?manage=1">返回知识库' in client.get("/wiki/sync").text

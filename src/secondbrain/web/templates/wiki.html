@@ -6,6 +6,7 @@
 {% include "_wiki_nav.html" %}
 {% if manage %}
 <nav class="toolbar" aria-label="管理范围"><a class="fb{% if view == 'active' %} active{% endif %}" href="/wiki?manage=1"{% if view == 'active' %} aria-current="page"{% endif %}>在用</a><a class="fb{% if view == 'trash' %} active{% endif %}" href="/wiki?view=trash"{% if view == 'trash' %} aria-current="page"{% endif %}>回收区</a><a class="fb{% if view == 'all' %} active{% endif %}" href="/wiki?view=all"{% if view == 'all' %} aria-current="page"{% endif %}>全部页面</a></nav>
+<p><a class="fb" href="/wiki/sync">预览知识变更</a></p>
 {% endif %}
 {% if notice %}<p class="saved" role="status">{{ notice }}</p>{% endif %}
 <form method="get" action="/wiki" class="toolbar collection-filters">

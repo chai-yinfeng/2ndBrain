@@ -1,0 +1,5 @@
+{% set archive = request.url.path == '/materials' %}
+<nav class="subnav" aria-label="阅读列表视图">
+  <a href="/later"{% if not archive %} aria-current="page"{% endif %}>待读</a>
+  <a href="/materials"{% if archive %} aria-current="page"{% endif %}>材料存档</a>
+</nav>

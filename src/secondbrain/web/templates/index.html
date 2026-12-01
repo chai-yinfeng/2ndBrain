@@ -2,8 +2,8 @@
 {% block title %}Digest {{ day or "" }} · Second Brain{% endblock %}
 {% block content %}
 <header class="page-header">
-  <div><p class="eyebrow">辅助推荐</p><h1>推荐结果{% if day %} · {{ day }}{% endif %}</h1><p class="meta">自动过滤的分级结果，与主动维护的阅读清单分开。</p></div>
-  <div class="page-actions"><a class="fb" href="/history">推荐历史</a><a class="fb" href="/later">稍后阅读</a></div>
+  <div><h1>推荐结果{% if day %} · {{ day }}{% endif %}</h1></div>
+  <div class="page-actions"><a class="fb" href="/ops#assistance">返回设置</a><a class="fb" href="/history">推荐历史</a></div>
 </header>
 <section class="start-run panel" id="start-run" data-run-state="{% if (run_task and run_task.running) or run_locked %}running{% elif ran_today %}done{% else %}todo{% endif %}">
   {% if run_task and run_task.running %}

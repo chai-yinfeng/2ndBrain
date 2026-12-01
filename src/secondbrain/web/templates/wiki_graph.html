@@ -11,7 +11,7 @@
 {% if review_day %}<p class="panel"><time datetime="{{ review_day }}">{{ review_day }}</time> 的阅读回顾。实线描边标出材料，虚线描边标出引用这些材料的知识页。 <a href="/wiki/graph">清除日期高亮</a></p>{% endif %}
 {% if include_drafts %}<p class="refresh wiki-notice">当前为高级视图，可显示机器草稿、来源已回收及待复核的机器内容。<a href="/wiki/graph">返回正式知识库图谱</a></p>{% endif %}
 {% if not count %}
-<p class="empty panel" id="graph-empty">知识网络为空。<a href="/add">导入材料</a>后可在材料详情页整理入 wiki，无需先运行推荐或提交反馈。</p>
+<p class="empty panel" id="graph-empty">知识网络为空。<a href="/">添加并整理材料</a>后即可查看页面关系。</p>
 {% else %}
 <section class="graph-workspace panel" aria-label="知识网络浏览器">
   <div class="graph-toolbar">

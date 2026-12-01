@@ -139,7 +139,7 @@ def test_web_background_choice_refresh_and_untrusted_url(paper_env):
     paper_env["ambiguous"] = True
     app = create_app()
     with TestClient(app) as client:
-        assert 'action="/papers/add"' in client.get("/add").text
+        assert 'action="/quick-capture"' in client.get("/?paper=1").text
         response = client.post("/papers/add", data={"query": TITLE}, follow_redirects=False)
         assert response.status_code == 303
         location = response.headers["location"]

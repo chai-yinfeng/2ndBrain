@@ -205,7 +205,8 @@ def test_web_add_page_and_task(env):
     client = TestClient(create_app())
     assert 'action="/quick-capture"' in client.get("/").text
     assert 'href="/?state=later"' in client.get("/later").text
-    assert 'href="/add"' in client.get("/ops").text
+    assert 'href="/task-history">任务记录' in client.get("/ops").text
+    assert 'href="/add"' not in client.get("/ops").text
     bad = client.post("/add", data={"urls": POST, "state": "read", "feedback": "invalid"}).text
     assert "读后反馈只能在「已读」时选择" in bad
     client.post("/add", data={"urls": f"{POST}\n{DOWN}\n", "state": "read", "feedback": "gained"})

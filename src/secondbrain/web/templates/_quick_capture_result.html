@@ -23,8 +23,8 @@
     {% endif %}
   {% elif not task.running and task.status not in ('waiting', 'resolved') %}
     {% if result.capture_choice_of %}<p><a href="/task-history/{{ result.capture_choice_of }}">返回论文候选并重试</a></p>
-    {% elif result.capture_url %}<p><a href="/quick-capture?url={{ result.capture_url|urlencode }}">保留原链接，粘贴正文 / 上传 PDF 并重新确认</a></p>
-    {% elif result.capture_mode == 'paper' %}<p><a href="/quick-capture?mode=paper">重新输入论文名</a> · <a href="/quick-capture">改用链接</a></p>
-    {% else %}<p><a href="/quick-capture">返回快捷入口重新提交</a></p>{% endif %}
+    {% elif result.capture_url %}<p><a href="/?remedy=1&amp;url={{ result.capture_url|urlencode }}{% if result.capture_state in ("read", "later") %}&amp;state={{ result.capture_state }}{% endif %}">保留原链接，粘贴正文 / 上传 PDF 并重新确认</a></p>
+    {% elif result.capture_mode == 'paper' %}<p><a href="/?paper=1{% if result.capture_state in ("read", "later") %}&amp;state={{ result.capture_state }}{% endif %}">重新输入论文名</a> · <a href="/">改用链接</a></p>
+    {% else %}<p><a href="/">重新添加材料</a></p>{% endif %}
   {% endif %}
 </section>

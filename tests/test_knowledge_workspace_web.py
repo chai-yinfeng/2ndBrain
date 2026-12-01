@@ -252,7 +252,8 @@ def test_zhihu_403_remedy_retains_original_link(client):
     assert "403 Forbidden" in response.text and "粘贴正文 / 上传 PDF 补救" in response.text
     response = client.get("/add", params={"url": url, "remedy": "1"})
     assert "https://zhuanlan.zhihu.com/p/12345?from=feed&amp;x=1" in response.text
-    assert "不会再次请求原站" in response.text and "不保证" in response.text
+    assert response.url.path == "/" and "补充材料正文" in response.text
+    assert "直接使用你提供的内容" in response.text
     assert 'name="text"' in response.text and 'name="pdf"' in response.text
 
 

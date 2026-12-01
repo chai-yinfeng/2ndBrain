@@ -2,10 +2,10 @@
 {% block title %}设置与管理 · Second Brain{% endblock %}
 {% block content %}
 <header class="page-header">
-  <div><p class="eyebrow">工作区</p><h1>设置与管理</h1><p class="meta">配置服务、查看用量和运行任务。每项修改由你主动确认。</p></div>
-  <div class="page-actions"><a class="fb" href="/profile">学习偏好</a></div>
+  <div><h1>设置与管理</h1><p class="meta">配置服务、查看用量和运行任务。</p></div>
+  <div class="page-actions"><a class="fb" href="/task-history">任务记录</a></div>
 </header>
-<nav class="subnav" aria-label="设置分区"><a href="#settings">配置</a><a href="#chatgpt">ChatGPT 套餐</a><a href="#usage">用量</a><a href="#run">运行</a><a href="#assistance">辅助入口</a></nav>
+<nav class="subnav" aria-label="设置分区"><a href="#settings">配置</a><a href="#chatgpt">ChatGPT 套餐</a><a href="#usage">用量</a><a href="#run">运行</a><a href="#assistance">推荐与学习偏好</a></nav>
 
 
 <section class="panel form-panel" id="settings">
@@ -92,9 +92,9 @@
     {% if sched.workspace_matches and sched.last_result %}<p class="meta">最近定时运行：{{ {'success':'成功','partial':'部分完成','empty':'无内容','locked':'已有任务运行','failed':'失败'}.get(sched.last_result.status, '状态未知') }} · {{ sched.last_result.at }}</p>{% endif %}
     <p>当前：<b>每天 {{ sched.at.strftime("%H:%M") if sched.at else "（时间无法解析）" }} 自动运行</b> · LaunchAgent {{ "已加载" if sched.loaded else "未加载" }}</p>
     <button type="button" class="fb" hx-post="/ops/schedule/uninstall" hx-target="#schedule-result" hx-confirm="改为手动：卸载每日自动运行（launchctl unload，并删除 plist）？">改为手动</button>
-    <span class="meta">之后在首页点「开始今日过滤」手动运行；有运行在进行时会拒绝，避免终止它。</span>
+    <span class="meta">停用后可在推荐结果页手动运行。</span>
   {% else %}
-    <p>当前：<b>手动</b>（没有安装每日自动运行；在首页点「开始今日过滤」）</p>
+    <p>当前：<b>手动</b>（可在推荐结果页运行）</p>
     <form hx-post="/ops/schedule/install" hx-target="#schedule-result" hx-confirm="开启每日自动：写入 LaunchAgent 并 launchctl load？" class="start-form">
       <label>每天本地 <input type="time" name="at" value="{{ default_time }}" required></label>
       <button type="submit" class="fb">开启每日自动</button>
@@ -106,12 +106,11 @@
 
 
 <section class="panel" id="assistance">
-  <h2>辅助入口</h2>
+  <h2>推荐与学习偏好</h2>
   <div class="compact-list">
-    <div class="list-row"><div class="row-main"><h3><a href="/sources">信源配置</a></h3><p class="meta">手动关注、停用与删除信源；trust 手动设置。反馈影响 AI 判断，不调整信源（ADR 0018）。</p></div></div>
-    <div class="list-row"><div class="row-main"><h3><a href="/profile">学习偏好与画像</a></h3><p class="meta">根据近期反馈生成修改提案（strong 模型，约几美分），确认后才写入并自动备份。</p></div></div>
-    <div class="list-row"><div class="row-main"><h3>材料与知识库</h3><p class="meta"><a href="/materials">材料存档</a> · <a href="/add">批量或高级导入</a> · <a href="/wiki?manage=1">管理知识页</a> · <a href="/wiki/sync">同步知识库</a></p></div></div>
-    <div class="list-row"><div class="row-main"><h3>运行与推荐记录</h3><p class="meta"><a href="/task-history">任务记录</a> · <a href="/recommendations">推荐结果</a> · <a href="/history">推荐历史</a></p></div></div>
+    <div class="list-row"><div class="row-main"><h3><a href="/recommendations">推荐结果</a></h3></div></div>
+    <div class="list-row"><div class="row-main"><h3><a href="/history">推荐历史</a></h3></div></div>
+    <div class="list-row"><div class="row-main"><h3><a href="/profile">学习偏好与画像</a></h3></div></div>
   </div>
   {% if sources_error %}<p class="refresh" role="alert">{{ sources_error }}</p>{% endif %}
 </section>

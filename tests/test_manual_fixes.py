@@ -182,7 +182,8 @@ def test_specific_failure_reasons(env):
 def test_web_pdf_upload(env):
     client = TestClient(create_app())
     page = client.get("/add").text
-    assert 'type="file" name="pdf"' in page and 'enctype="multipart/form-data"' in page
+    assert 'id="workspace-pdf" name="pdf" type="file"' in page
+    assert 'enctype="multipart/form-data"' in page
     bad = client.post(
         "/add",
         data={"urls": BORG, "state": "later"},

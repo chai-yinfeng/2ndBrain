@@ -885,8 +885,10 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     def home(request: Request) -> HTMLResponse:
         mode = "paper" if request.query_params.get("paper") == "1" else "url"
         state = request.query_params.get("state")
-        return capture_form(request, mode, simple=True,
-                            state=state if state in {"read", "later"} else None)
+        return capture_form(
+            request, mode, state=state if state in {"read", "later"} else None,
+            remedy=mode == "url" and request.query_params.get("remedy") == "1",
+        )
 
     @app.get("/recommendations", response_class=HTMLResponse)
     def recommendations(request: Request) -> HTMLResponse:
@@ -1219,15 +1221,15 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
 
     def capture_form(
         request: Request, mode: str, *, error: str = "", values=None,
-        simple: bool = False, state: str | None = "read",
+        state: str | None = None, remedy: bool = False,
     ):
         auth = capture_authorization()
         token = uuid.uuid4().hex
         if len(capture_previews) >= 64:
             capture_previews.pop(next(iter(capture_previews)))
-        capture_previews[token] = {"mode": mode, "auth": auth, "simple": simple, "state": state}
+        capture_previews[token] = {"mode": mode, "auth": auth, "state": state, "remedy": remedy}
         recent = []
-        if simple:
+        if state is None and not remedy:
             wiki = _wiki()
             with _conn() as conn:
                 for row in db.recent_ingests(conn, 20):
@@ -1243,18 +1245,32 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                         })
                     if len(recent) == 5:
                         break
-        template = "home.html" if simple else "quick_capture.html"
-        return templates.TemplateResponse(request, template, {
+        batch_open = request.query_params.get("batch") == "1"
+        batch_task = tasks.get("manual_add")
+        return templates.TemplateResponse(request, "home.html", {
             **auth, "mode": mode, "token": token, "error": error,
             "values": values if values is not None else request.query_params,
             "state": state, "recent": recent,
+            "remedy": remedy, "batch_open": batch_open or bool(batch_task and batch_task.running),
+            "batch_task": batch_task if batch_task and batch_task.running else None,
             "organize_available": auth["backend"] != "chatgpt" or chatgpt_local(request),
         }, status_code=422 if error else 200)
 
-    @app.get("/quick-capture", response_class=HTMLResponse)
-    async def quick_capture_page(request: Request):
-        mode = "paper" if request.query_params.get("mode") == "paper" else "url"
-        return capture_form(request, mode)
+    @app.get("/quick-capture")
+    def quick_capture_page(request: Request) -> RedirectResponse:
+        values = request.query_params
+        query = {"state": "read"}
+        if values.get("mode") == "paper":
+            query["paper"] = "1"
+            if values.get("query"):
+                query["query"] = values["query"]
+        elif values.get("url"):
+            query.update(remedy="1", url=values["url"])
+        elif values.get("input") in {"pdf", "text"}:
+            return RedirectResponse("/?state=read#" + (
+                "workspace-pdf" if values["input"] == "pdf" else "capture-entry"
+            ), status_code=307)
+        return RedirectResponse("/?" + urlencode(query), status_code=307)
 
     def finish_capture(result: dict, item_id: int | None, task: Task, auth: dict) -> dict:
         result.update(task.result, ingest=None, capture_item_id=item_id)
@@ -1310,21 +1326,20 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             token = str(form.get("token") or "")
             preview = capture_previews.get(token)
             confirmation = form.get("confirm")
-            if not preview or (confirmation != "yes" and
-                               not (preview["simple"] and confirmation == "save")):
-                raise HTTPException(409, "请打开「我读完了」并明确授权后再提交")
+            if not preview or confirmation not in {"yes", "save"}:
+                raise HTTPException(409, "请重新打开「添加材料」再提交")
             mode, auth = preview["mode"], preview["auth"]
-            simple, state = preview["simple"], preview["state"]
+            state, remedy = preview["state"], preview["remedy"]
             organize = confirmation == "yes"
             if organize and auth["backend"] == "chatgpt" and not chatgpt_local(request):
                 raise HTTPException(403, "ChatGPT 套餐整理仅在本机服务中使用")
-            if simple and state == "later" and organize:
+            if state == "later" and organize:
                 raise HTTPException(409, "加入待读只保存材料，请从添加页或材料详情确认整理")
             shared = str(form.get("url") or "").strip()
             query = str(form.get("query") or "").strip()
             title = str(form.get("title") or "").strip() or None
             text = str(form.get("text") or "").strip() or None
-            if simple and mode != "paper":
+            if mode != "paper" and form.get("entry") is not None:
                 value = str(form.get("entry") or "").strip()
                 if re.fullmatch(r"https?://\S+", value, re.I):
                     shared, text = value, None
@@ -1335,9 +1350,9 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 if upload.filename:
                     pdf = await upload.read(ops.MAX_PDF_UPLOAD + 1)
             if capture_previews.pop(token, None) is not preview:
-                raise HTTPException(409, "确认已使用，请重新打开「我读完了」")
+                raise HTTPException(409, "确认已使用，请重新打开「添加材料」")
             if organize and capture_authorization() != auth:
-                raise HTTPException(409, "后端、模型或费用上限已变更，请重新打开「我读完了」确认")
+                raise HTTPException(409, "后端、模型或费用上限已变更，请重新打开「添加材料」确认")
             url = ""
             try:
                 if mode == "paper":
@@ -1346,6 +1361,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                     if re.search(r"https?://", query, flags=re.I):
                         raise ValueError("论文名模式不接受链接；请切换到链接模式")
                 else:
+                    if remedy and (not shared or not (text or pdf)):
+                        raise ops.OpsError("请填写原链接，并粘贴正文或上传 PDF")
                     url = capture.parse_shared_url(shared) if shared else ""
                     ops.validate_manual([url] if url else [], state, None, False, text, pdf)
                     if pdf is not None and (
@@ -1354,14 +1371,14 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                         raise ops.OpsError("只接受 30MB 以内的 PDF 文件")
             except (ops.OpsError, ValueError) as exc:
                 return capture_form(request, mode, error=str(exc), values=form,
-                                    simple=simple, state=state)
+                                    state=state, remedy=remedy)
 
-        initial_result = {"quick_capture": auth, "capture_mode": mode, "simple_capture": simple,
+        initial_result = {"quick_capture": auth, "capture_mode": mode, "simple_capture": True,
                           "capture_state": state, "capture_organize": organize}
-        paper_options = {"queue": state == "later"} if simple else {}
+        paper_options = {"queue": state == "later"}
         if mode == "paper":
             kind = f"paper-quick-{uuid.uuid4().hex}"
-            label = f"我读完了 · 论文：{query}"
+            label = f"添加论文：{query}"
 
             def run(task: Task) -> dict:
                 with _http_client(_fetch_settings()) as client:
@@ -1371,7 +1388,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 return finish_capture(result, result.get("material_id"), task, auth)
         else:
             kind = f"capture-{uuid.uuid4().hex}"
-            label = "我读完了 · 链接"
+            label = "补充材料" if remedy else "添加材料"
             initial_result["capture_url"] = url
 
             def run(task: Task) -> dict:
@@ -1384,7 +1401,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 return finish_capture(result, added.get("item_id"), task, auth)
 
         task = tasks.start(kind, label, run, initial_result=initial_result)
-        return capture_redirect(task, simple)
+        return capture_redirect(task, True)
 
     def capture_redirect(task: Task, simple: bool) -> RedirectResponse:
         path = "/capture/result" if simple else "/task-history"
@@ -1447,27 +1464,16 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         })
         return capture_redirect(task, simple)
 
-    @app.get("/add", response_class=HTMLResponse)
-    def add_page(request: Request) -> HTMLResponse:
-        """统一材料导入：URL、独立 PDF 或文本。"""
-        return templates.TemplateResponse(
-            request,
-            "add.html",
-            {
-                "task": (
-                    tasks.get("manual_add")
-                    if tasks.get("manual_add") and tasks.get("manual_add").running else None
-                ),
-                "task_count": len(tasks.records()),
-                "active_task_count": sum(
-                    t.running or t.status == "waiting" for t in tasks.records()
-                ),
-                "read_kinds": {k: db.FEEDBACK_KINDS[k] for k in ops.READ_FEEDBACK},
-                "intake_state": "read" if request.query_params.get("state") == "read" else "later",
-                "prefill_url": request.query_params.get("url", ""),
-                "remedy": request.query_params.get("remedy") == "1",
-            },
-        )
+    @app.get("/add")
+    def add_page(request: Request) -> RedirectResponse:
+        values = request.query_params
+        query = {key: values[key] for key in ("state", "paper", "batch") if values.get(key)}
+        if values.get("remedy") == "1":
+            query.update(remedy="1", url=values.get("url", ""))
+        elif values.get("url"):
+            query["entry"] = values["url"]
+        target = "/?" + urlencode(query) if query else "/"
+        return RedirectResponse(target, status_code=307)
 
     def intake_options(form) -> dict:
         state = str(form.get("state") or "later")
@@ -1594,6 +1600,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                     learning_notes=learning_notes if state == "read" else None,
                     discussion_url=discussion_url if state == "read" else None,
                 )
+                result["state_requested"] = state
                 task.result = result
                 task.save()
                 if state == "unread":
@@ -1605,7 +1612,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         try:
             tasks.start(
                 "manual_add", f"导入材料 {len(urls) or 1} 篇", run,
-                initial_result={"submitted_urls": urls},
+                initial_result={"submitted_urls": urls, "state_requested": state},
             )
         except TaskRunning as exc:
             return task_fragment(request, "manual_add", str(exc))
@@ -2751,7 +2758,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         return RedirectResponse(f"/wiki/page/{slug}#rewrite", status_code=303)
 
     @app.get("/wiki/sync", response_class=HTMLResponse)
-    def wiki_sync_preview(request: Request) -> HTMLResponse:
+    def wiki_sync_preview(request: Request, week: date | None = None) -> HTMLResponse:
         from secondbrain.wiki.sync import preview_sync
 
         try:
@@ -2760,11 +2767,11 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             raise HTTPException(400, str(exc)) from exc
         return templates.TemplateResponse(request, "wiki_sync.html", {
             "plan": plan, "task": tasks.get("wiki-sync"), "hints": CostHints(_settings()),
-            "backend": _setting_context()["backend"],
+            "backend": _setting_context()["backend"], "review_week": week,
         })
 
     @app.post("/wiki/sync", response_class=HTMLResponse)
-    async def wiki_sync_apply(request: Request):
+    async def wiki_sync_apply(request: Request, week: date | None = None):
         from secondbrain.wiki.sync import apply_sync
 
         form = await request.form()
@@ -2778,7 +2785,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                         lambda task: apply_sync(token, task.log))
         except TaskRunning as exc:
             raise HTTPException(409, str(exc)) from exc
-        return RedirectResponse("/wiki/sync", status_code=303)
+        target = f"/wiki/sync?week={week}" if week else "/wiki/sync"
+        return RedirectResponse(target, status_code=303)
 
     @app.get("/wiki/graph.json")
     def wiki_graph_json(drafts: bool = False, day: date | None = None) -> JSONResponse:

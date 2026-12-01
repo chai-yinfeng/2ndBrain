@@ -6,6 +6,7 @@
   <div><h1>阅读列表</h1></div>
   <div class="page-actions"><a class="fb primary" href="/?state=later">加入待读</a></div>
 </div>
+{% include "_reading_nav.html" %}
 <p class="meta">阅读可以留在原站或其他工具。读完标为已读，不调用 AI。</p>
 <div class="toolbar">
   <label for="reading-search" class="sr-only">搜索标题或来源</label>
@@ -29,5 +30,4 @@
 {% else %}<div class="empty"><p>还没有待读材料。</p><a class="fb" href="/?state=later">加入待读</a></div>{% endfor %}
 <p class="empty" data-filter-empty hidden>没有匹配的材料。试试其他关键词，或清除搜索。</p>
 </div>
-<p class="meta section-note">已经读过或只想保存的内容，可在<a href="/materials">材料存档</a>中查找。</p>
 {% endblock %}

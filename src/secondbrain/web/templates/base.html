@@ -13,11 +13,12 @@
   <a class="skip-link" href="#main-content">跳到内容</a>
   {% with path = request.url.path %}
   {% set reading_active = path in ['/later', '/materials'] %}
-  {% set review_active = path == '/wiki/reading-review' %}
+  {% set review_active = path == '/wiki/reading-review' or (path == '/wiki/sync' and review_week) %}
   {% set add_active = path == '/' or path.startswith('/capture/') or path in ['/add', '/quick-capture'] or path.startswith('/papers/') %}
   {% set knowledge_active = path.startswith('/wiki') and not review_active %}
   {% set sources_active = path == '/sources' or path.startswith('/sources/') %}
-  {% set section = '添加材料' if add_active else '阅读列表' if reading_active else '回顾' if review_active else '知识库' if knowledge_active else '信源' if sources_active else '设置与管理' if path == '/ops' else '' %}
+  {% set settings_active = path in ['/ops', '/profile', '/recommendations', '/history'] or path.startswith('/task-history') %}
+  {% set section = '添加材料' if add_active else '阅读列表' if reading_active else '回顾' if review_active else '知识库' if knowledge_active else '信源' if sources_active else '设置与管理' if settings_active else '' %}
   <aside class="app-sidebar" id="app-sidebar" aria-label="工作空间导航">
     <div class="sidebar-brand">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">S</span>Second Brain</a>
@@ -41,7 +42,7 @@
       </nav>
     </div>
     <div class="sidebar-bottom">
-      <a class="nav-link{% if path in ['/ops', '/profile'] %} active{% endif %}" href="/ops"{% if path == '/ops' %} aria-current="page"{% endif %}>
+      <a class="nav-link{% if settings_active %} active{% endif %}" href="/ops"{% if settings_active %} aria-current="{{ 'page' if path == '/ops' else 'location' }}"{% endif %}>
         <svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M4 7h16 M4 17h16 M8 4v6 M16 14v6"/></svg>设置与管理
       </a>
       {% if path == '/ops' %}

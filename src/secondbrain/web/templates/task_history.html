@@ -6,6 +6,7 @@
 <header class="page-header">
   <div><h1>任务记录</h1></div>
   <div class="page-actions">
+    <a class="fb" href="/ops">返回设置</a>
     <a class="fb" href="{{ list_url }}{% if manage %}&amp;manage=1{% endif %}{% if not include_dismissed %}&amp;closed=1{% endif %}">{{ '隐藏已收起' if include_dismissed else '显示已收起' }}</a>
     <a class="fb" href="{{ list_url }}{% if include_dismissed %}&amp;closed=1{% endif %}{% if not manage %}&amp;manage=1{% endif %}">{{ '退出管理' if manage else '管理记录' }}</a>
   </div>

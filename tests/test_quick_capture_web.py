@@ -206,15 +206,17 @@ def test_stored_abstract_does_not_run_model(offline):
 
 
 def test_paper_choice_uses_persisted_grant_not_form_values(offline, monkeypatch):
-    def search(query, _echo, *, ingest=False, client):
+    def search(query, _echo, *, ingest=False, client, queue=True):
         assert not ingest
+        assert queue == (query == "Normal")
         return {
             "query": query, "search_id": query, "status": "ambiguous",
             "candidates": [{"id": "candidate-1", "title": "Exact name", "authors": []}],
         }
 
-    def choose(search_id, candidate_id, echo, *, ingest=False, client):
+    def choose(search_id, candidate_id, echo, *, ingest=False, client, queue=True):
         assert not ingest and candidate_id == "candidate-1"
+        assert queue == (search_id == "Normal")
         assert search_id in {"Exact name", "Normal"}
         row = ops.add_manual([], echo, text=f"{search_id}\n\n{BODY}", title=search_id)["results"][0]
         return {"status": "imported", "search_id": search_id, "material_id": row["item_id"]}

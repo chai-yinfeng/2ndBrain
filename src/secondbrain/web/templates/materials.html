@@ -3,9 +3,11 @@
 {% block title %}材料存档 · Second Brain{% endblock %}
 {% block content %}
 <header class="page-header">
-  <div><p class="eyebrow">资料</p><h1>材料存档</h1><p class="meta">隐藏只整理列表；回收可恢复。知识内容先保留，手动同步前查看影响范围。</p></div>
-  <div class="page-actions"><a class="fb" href="/wiki/sync">预览知识变更</a><a class="fb" href="/later">阅读列表</a><a class="fb primary" href="/add">添加材料</a></div>
+  <div><h1>阅读列表</h1></div>
+  <div class="page-actions"><a class="fb primary" href="/">添加材料</a></div>
 </header>
+{% include "_reading_nav.html" %}
+<p class="meta">可搜索、隐藏或回收已保存的材料。回收后可以恢复。</p>
 {% if notice %}<p class="saved" role="status">{{ notice }}</p>{% endif %}
 <form method="get" action="/materials" class="toolbar material-filters">
   <label>查找材料<input name="q" value="{{ query }}" type="search"></label>

@@ -4,4 +4,4 @@
 <p class="meta">本次估算费用 ${{ '%.4f'|format(result.cost) }}；未改变个人笔记或人工关联。</p>
 {% if result.failures %}<p class="refresh">有 {{ result.failures }} 项未完成，保留待同步，可重新预览后重试。</p>{% endif %}
 {% for error in result.errors %}<p class="refresh break-anywhere">{{ error }}</p>{% endfor %}
-<a class="fb small" href="/wiki/sync">重新预览待同步变更</a>
+{% if view == 'detail' %}<a class="fb small" href="/wiki/sync">重新预览待同步变更</a>{% endif %}

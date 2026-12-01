@@ -5,7 +5,6 @@
 {% set source_contexts = source_contexts|default({}) %}{% set source_visuals = source_visuals|default({}) %}
 <header class="page-header">
   <div><p class="eyebrow">发现与关注</p><h1>信源 <small class="meta">{{ sources | length }} 个</small></h1><p class="meta">关注来源，主动挑选文章。获取方式与内容领域分开维护，不自动加入阅读列表。</p></div>
-  <div class="page-actions"><a class="fb" href="/add">添加材料</a></div>
 </header>
 {% if saved %}<p class="saved" role="status">已保存：{{ saved }}</p>{% endif %}
 {% if error %}<p class="refresh" role="alert">{{ error }}</p>{% endif %}
