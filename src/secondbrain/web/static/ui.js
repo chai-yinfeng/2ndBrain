@@ -84,7 +84,7 @@
       trigger.setAttribute("aria-expanded", "false");
       sidebar.removeAttribute("role");
       sidebar.removeAttribute("aria-modal");
-      if (restore) trigger.focus();
+      if (restore) trigger.focus({preventScroll: true});
     }
     trigger.addEventListener("click", () => {
       if (!mobile.matches) return;
@@ -95,7 +95,8 @@
       sidebar.setAttribute("role", "dialog");
       sidebar.setAttribute("aria-modal", "true");
       frame.inert = true;
-      (sidebar.querySelector('[aria-current="page"]') || document.getElementById("nav-close")).focus();
+      (sidebar.querySelector('[aria-current="page"]') || document.getElementById("nav-close"))
+        .focus({preventScroll: true});
     });
     document.getElementById("nav-close").addEventListener("click", () => closeNav());
     backdrop.addEventListener("click", () => closeNav());

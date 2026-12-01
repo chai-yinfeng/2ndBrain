@@ -287,6 +287,7 @@
       const scope = root === null ? "全局概览" : `局部中心：${records.get(root).label}`;
       status.textContent = `${scope} · ${visible.size} / ${records.size} 个节点 · ${edges} 条链接`;
       if (selected && !visible.has(selected)) status.textContent += " · 选中节点被当前范围或筛选隐藏";
+      status.title = status.textContent;
       $("graph-filter-empty").hidden = visible.size !== 0;
       $("graph-global").setAttribute("aria-pressed", String(root === null));
       $("graph-local").setAttribute("aria-pressed", String(root !== null && root === selected));

@@ -2,16 +2,17 @@
 {% block title %}阅读回顾 · Second Brain{% endblock %}
 {% block content %}
 <header class="page-header">
-  <div><h1>阅读回顾</h1><p class="meta">沿着已读登记，回看材料、整理摘要与引用它们的知识页。</p></div>
+  <div><h1>阅读回顾</h1></div>
   <div class="page-actions">
     <a class="fb primary" href="/?state=read">记录已读</a>
   </div>
 </header>
 <nav class="subnav" aria-label="回顾视图"><a href="/wiki/reading-review" aria-current="page">已读</a><a href="/later">待读</a></nav>
+<p class="meta">沿着已读登记，回看材料、整理摘要与引用它们的知识页。</p>
 <div class="review-controls">
   <nav class="toolbar" aria-label="回顾周次">
     <a class="fb" href="/wiki/reading-review?week={{ prev_week }}">前一周</a>
-    {% if next_week <= today %}<a class="fb" href="/wiki/reading-review?week={{ next_week }}">后一周</a>{% endif %}
+    {% if next_week <= today %}<a class="fb" href="/wiki/reading-review?week={{ next_week }}">后一周</a>{% else %}<button class="fb" type="button" disabled>后一周</button>{% endif %}
     <a class="fb" href="/wiki/reading-review"{% if start <= today <= end %} aria-current="page"{% endif %}>本周</a>
     <a class="fb" href="/wiki/reading-review?week={{ last_week }}"{% if start == last_week %} aria-current="page"{% endif %}>上周</a>
   </nav>
