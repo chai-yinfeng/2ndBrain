@@ -98,7 +98,7 @@ uv run sb usage --since 7d                            # 模型用量和估算费
 
 本机可双击 `~/Applications/Second Brain.app`。App 启动持久工作区的 Web 服务，菜单栏图标会在本机服务通过检查后显示运行状态。菜单可打开网页、启动或停止服务、查看 `Logs/server.log`。退出 App 会停止它启动的服务。
 
-开发时在本仓库执行 `uv sync`，再运行 `./macos/build-app.sh "$HOME/Applications/Second Brain.app"`。构建依赖本机的 Swift 编译器，目标路径须尚未存在。这个本机签名的 App 使用构建时仓库里的 `.venv`，移动仓库后需要重新构建。默认地址是 `http://127.0.0.1:8765/`，App 只控制自己启动的进程。已有独立服务占用端口时，先退出该服务再启动 App。
+开发时在本仓库执行 `uv sync`，再运行 `./macos/build-app.sh "$HOME/Applications/Second Brain.app"`。构建需要支持 Icon Composer 的 Xcode（26 或更新版本），目标路径须尚未存在。这个本机签名的 App 使用构建时仓库里的 `.venv`，移动仓库后需要重新构建。默认地址是 `http://127.0.0.1:8765/`，App 只控制自己启动的进程。已有独立服务占用端口时，先退出该服务再启动 App。
 
 也可以从终端启动并使用同一个持久目录：
 
