@@ -75,6 +75,15 @@ def test_home_supports_materials_and_network_without_digest(network):
         assert 'href="/wiki/graph"' in client.get("/wiki").text
 
 
+def test_health_reports_instance_for_menu_bar(monkeypatch):
+    monkeypatch.setenv("SB_SERVICE_INSTANCE", "test-instance")
+    with TestClient(create_app()) as client:
+        response = client.get("/healthz")
+        assert response.status_code == 200
+        assert response.json() == {"instance": "test-instance"}
+        assert response.headers["cache-control"] == "no-store"
+
+
 def test_generated_notes_migrate_without_colliding_with_material_filename(tmp_path, monkeypatch):
     from secondbrain import ops
 

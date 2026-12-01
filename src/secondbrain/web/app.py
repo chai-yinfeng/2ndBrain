@@ -890,6 +890,13 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             remedy=mode == "url" and request.query_params.get("remedy") == "1",
         )
 
+    @app.get("/healthz", include_in_schema=False)
+    def health() -> JSONResponse:
+        return JSONResponse(
+            {"instance": os.environ.get("SB_SERVICE_INSTANCE", "")},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/recommendations", response_class=HTMLResponse)
     def recommendations(request: Request) -> HTMLResponse:
         day = request.query_params.get("date")
