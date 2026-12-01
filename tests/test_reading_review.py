@@ -53,9 +53,13 @@ def test_reading_review_includes_local_materials_and_current_wiki_provenance():
     }, "# Draft"))
 
     with TestClient(create_app()) as client:
-        response = client.get("/wiki/reading-review?week=2026-11-25")
+        response = client.get("/wiki/reading-review?week=2026-11-25&view=materials")
         assert response.status_code == 200
         html = response.text
+        assert 'name="view" value="materials"' in html
+        assert 'week=2026-11-16&amp;view=materials">前一周' in html
+        assert 'week=2026-11-23&amp;view=concepts">按概念看' in html
+        assert "这周更新的主题" not in html and ">上周<" not in html
         assert "2 份已读登记" in html and "查看 PDF" in html and "暂无知识页" in html
         assert html.index("Printed PDF") < html.index("Local notes")
         assert "AI 整理摘要" in html and "Batching can hide scheduling overhead." in html
@@ -65,7 +69,9 @@ def test_reading_review_includes_local_materials_and_current_wiki_provenance():
                         "Draft concept"):
             assert missing not in html
         assert f"/item/{unread}" not in html
-        assert "Sunday note" in client.get("/wiki/reading-review?week=2026-11-22").text
+        assert "Sunday note" in client.get(
+            "/wiki/reading-review?week=2026-11-22&view=materials"
+        ).text
         assert '<details class="panel" id="original" open>' in client.get(
             f"/item/{text}?original=1"
         ).text
@@ -79,6 +85,7 @@ def test_reading_review_includes_local_materials_and_current_wiki_provenance():
         assert regular_graph["edges"] == graph["edges"]
         assert all("review_role" not in node for node in regular_graph["nodes"])
         assert client.get("/wiki/reading-review?week=invalid").status_code == 422
+        assert client.get("/wiki/reading-review?view=invalid").status_code == 422
     with closing(db.connect()) as conn:
         assert conn.execute("SELECT COUNT(*) FROM llm_calls").fetchone()[0] == 0
 
@@ -119,6 +126,8 @@ def test_review_keeps_topic_changes_by_organization_week_and_links_older_reading
         response = client.get("/wiki/reading-review?week=2026-11-25")
         assert response.status_code == 200
         assert "0 份已读登记" in response.text
+        assert 'week=2026-11-23&amp;view=materials">按材料看' in response.text
+        assert "这一周没有已读登记" not in response.text
         assert "New evidence about wiki maintenance." in response.text
         assert "[[wiki|" not in response.text
         assert "A later clarification about retrieval." not in response.text

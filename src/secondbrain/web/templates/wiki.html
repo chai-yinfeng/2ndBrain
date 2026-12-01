@@ -2,9 +2,10 @@
 {% block title %}知识库 · Second Brain{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ static_asset('wiki_graph.css') }}">{% endblock %}
 {% block content %}
-<header class="page-header"><div><h1>知识库</h1></div><div class="page-actions"><a class="fb" href="/wiki/graph">关系图谱</a>{% if not manage %}<a class="fb" href="/wiki?manage=1">管理</a>{% endif %}</div></header>
+<header class="page-header"><div><h1>知识库</h1></div><div class="page-actions">{% if manage %}<a class="fb" href="/wiki">完成管理</a>{% else %}<a class="fb" href="/wiki?manage=1">管理</a>{% endif %}</div></header>
+{% include "_wiki_nav.html" %}
 {% if manage %}
-<nav class="subnav" aria-label="知识页范围"><a href="/wiki" {% if view == 'active' %}aria-current="page"{% endif %}>知识页面</a><a href="/wiki?view=trash" {% if view == 'trash' %}aria-current="page"{% endif %}>回收区</a><a href="/wiki?view=all" {% if view == 'all' %}aria-current="page"{% endif %}>全部页面</a></nav>
+<nav class="toolbar" aria-label="管理范围"><a class="fb{% if view == 'active' %} active{% endif %}" href="/wiki?manage=1"{% if view == 'active' %} aria-current="page"{% endif %}>在用</a><a class="fb{% if view == 'trash' %} active{% endif %}" href="/wiki?view=trash"{% if view == 'trash' %} aria-current="page"{% endif %}>回收区</a><a class="fb{% if view == 'all' %} active{% endif %}" href="/wiki?view=all"{% if view == 'all' %} aria-current="page"{% endif %}>全部页面</a></nav>
 {% endif %}
 {% if notice %}<p class="saved" role="status">{{ notice }}</p>{% endif %}
 <form method="get" action="/wiki" class="toolbar collection-filters">

@@ -3,10 +3,11 @@
 {% block head %}<link rel="stylesheet" href="{{ static_asset('wiki_graph.css') }}">{% endblock %}
 {% block content %}
 <header class="page-header">
-  <div><p class="eyebrow">KNOWLEDGE WORKSPACE</p><h1>知识图谱 <small class="meta">{{ count }} 个页面</small></h1><p class="meta">从一个概念出发，沿页面链接探索。连线不代表因果、引用或前置关系。</p></div>
+  <div><h1>知识库</h1></div>
   <div class="page-actions"><form method="post" action="/wiki/reindex"><button class="fb" type="submit">从 Markdown 重新索引</button></form></div>
 </header>
-<nav class="subnav" aria-label="知识库视图"><a href="/wiki">知识页面</a><a href="/wiki/reading-review{% if review_day %}?week={{ review_day }}#day-{{ review_day }}{% endif %}">阅读回顾</a><a href="/wiki/graph{% if include_drafts %}?drafts=1{% endif %}" aria-current="page">关系图谱</a></nav>
+{% include "_wiki_nav.html" %}
+<p class="meta">{{ count }} 个页面，沿页面链接探索相关知识。</p>
 {% if review_day %}<p class="panel"><time datetime="{{ review_day }}">{{ review_day }}</time> 的阅读回顾。实线描边标出材料，虚线描边标出引用这些材料的知识页。 <a href="/wiki/graph">清除日期高亮</a></p>{% endif %}
 {% if include_drafts %}<p class="refresh wiki-notice">当前为高级视图，可显示机器草稿、来源已回收及待复核的机器内容。<a href="/wiki/graph">返回正式知识库图谱</a></p>{% endif %}
 {% if not count %}

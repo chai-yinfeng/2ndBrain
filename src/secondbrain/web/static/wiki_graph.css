@@ -1,5 +1,5 @@
 /* Local workspace rules; all colors follow the shared theme tokens. */
-main:has(.graph-workspace), main:has(.wiki-article) { max-width: 1600px; }
+main:has(.wiki-article) { max-width: 1600px; }
 .wiki-breadcrumb { display: flex; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 12px; margin-bottom: 18px; overflow-wrap: anywhere; }
 .wiki-notice { border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; }
 .wiki-section-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }

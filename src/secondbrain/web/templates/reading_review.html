@@ -7,16 +7,18 @@
     <a class="fb primary" href="/?state=read">记录已读</a>
   </div>
 </header>
-<nav class="subnav" aria-label="回顾视图"><a href="/wiki/reading-review" aria-current="page">已读</a><a href="/later">待读</a></nav>
-<p class="meta">回看这周读了什么，以及整理时更新了哪些主题。</p>
+<nav class="subnav" aria-label="回顾视图">
+  <a href="/wiki/reading-review?week={{ start }}&amp;view=concepts"{% if view == 'concepts' %} aria-current="page"{% endif %}>按概念看</a>
+  <a href="/wiki/reading-review?week={{ start }}&amp;view=materials"{% if view == 'materials' %} aria-current="page"{% endif %}>按材料看</a>
+</nav>
 <div class="review-controls">
   <nav class="toolbar" aria-label="回顾周次">
-    <a class="fb" href="/wiki/reading-review?week={{ prev_week }}">前一周</a>
-    {% if next_week <= today %}<a class="fb" href="/wiki/reading-review?week={{ next_week }}">后一周</a>{% else %}<button class="fb" type="button" disabled>后一周</button>{% endif %}
-    <a class="fb" href="/wiki/reading-review"{% if start <= today <= end %} aria-current="page"{% endif %}>本周</a>
-    <a class="fb" href="/wiki/reading-review?week={{ last_week }}"{% if start == last_week %} aria-current="page"{% endif %}>上周</a>
+    <a class="fb" href="/wiki/reading-review?week={{ prev_week }}&amp;view={{ view }}">前一周</a>
+    <a class="fb" href="/wiki/reading-review?view={{ view }}"{% if start <= today <= end %} aria-current="page"{% endif %}>本周</a>
+    {% if next_week <= today %}<a class="fb" href="/wiki/reading-review?week={{ next_week }}&amp;view={{ view }}">后一周</a>{% else %}<button class="fb" type="button" disabled>后一周</button>{% endif %}
   </nav>
   <form method="get" class="toolbar" action="/wiki/reading-review">
+    <input type="hidden" name="view" value="{{ view }}">
     <label class="sr-only" for="review-week">选择日期</label>
     <input id="review-week" name="week" type="date" value="{{ start }}" required>
     <button class="fb" type="submit">跳到该周</button>
@@ -24,6 +26,7 @@
 </div>
 <h2 class="review-period"><time datetime="{{ start }}">{{ start.strftime('%Y年%m月%d日') }}</time> 至
   <time datetime="{{ end }}">{{ end.strftime('%m月%d日') }}</time><small>{{ count }} 份已读登记</small></h2>
+{% if view == 'concepts' %}
 <section class="review-topics panel" aria-labelledby="review-topics-title">
   <header class="toolbar">
     <h3 id="review-topics-title">这周更新的主题</h3>
@@ -50,6 +53,7 @@
   <p class="meta">这一周没有记录到已整理的主题变更。</p>
   {% endfor %}
 </section>
+{% else %}
 {% for day, entries in groups.items() %}
 <section class="review-day" aria-labelledby="day-{{ day }}">
   <header>
@@ -100,4 +104,5 @@
 {% else %}
 <p class="empty panel">这一周没有已读登记。可以切换日期，或<a href="/?state=read">记录刚读完的材料</a>。</p>
 {% endfor %}
+{% endif %}
 {% endblock %}

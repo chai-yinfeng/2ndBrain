@@ -2,8 +2,8 @@
 {% block title %}添加材料 · Second Brain{% endblock %}
 {% block content %}
 <div class="capture-layout">
-  <header>
-    <h1>{{ '记录读过的材料' if state == 'read' else '加入待读' if state == 'later' else '添加材料' }}</h1>
+  <header class="page-header">
+    <div><h1>{{ '记录读过的材料' if state == 'read' else '加入待读' if state == 'later' else '添加材料' }}</h1></div>
   </header>
   {% set state_query = ('state=' ~ state ~ '&') if state else '' %}
   <form method="post" action="/quick-capture" enctype="multipart/form-data" class="capture-form" data-capture>

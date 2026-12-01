@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -266,6 +267,29 @@ def _topic_pages(wiki: Wiki) -> Iterator[Page]:
         page for page in wiki.pages.values()
         if page.is_visible and page.kind in {"concept", "entity"}
     )
+
+
+def _review_material_groups(wiki: Wiki, rows: list[sqlite3.Row]) -> dict[date, list[dict]]:
+    references = {row["id"]: [] for row in rows}
+    for page in sorted(_topic_pages(wiki), key=lambda page: page.title.casefold()):
+        for item_id in set(page.meta.get("sources") or []) & references.keys():
+            references[item_id].append(page)
+    groups: dict[date, list[dict]] = {}
+    for row in rows:
+        registered = datetime.fromisoformat(row["read_at"]).astimezone()
+        page = _review_material_page(wiki, row["id"])
+        resource = row["resource_path"]
+        pdf = resource if (resource or "").lower().endswith(".pdf") else None
+        kind = page.kind if page else classify_material(row)
+        if kind == "other" and pdf:
+            kind = "pdf"
+        elif kind == "other" and row["extract_method"] == "manual_text":
+            kind = "text"
+        groups.setdefault(registered.date(), []).append({
+            "row": row, "registered": registered, "page": page, "kind": kind,
+            "url": safe_url(row["url"]), "pdf": pdf, "references": references[row["id"]],
+        })
+    return groups
 
 
 def _related_materials(wiki: Wiki, conn: sqlite3.Connection, item_id: int) -> list[dict]:
@@ -2442,7 +2466,10 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     # ---------- wiki ----------
 
     @app.get("/wiki/reading-review", response_class=HTMLResponse)
-    def reading_review(request: Request, week: date | None = None) -> HTMLResponse:
+    def reading_review(
+        request: Request, week: date | None = None,
+        view: Literal["concepts", "materials"] = "concepts",
+    ) -> HTMLResponse:
         today = date.today()
         target = week or today
         # Validate before subtracting to get Monday (the earliest date may underflow).
@@ -2452,33 +2479,12 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         end = start + timedelta(days=7)
         rows = _review_rows(start, 7)
         wiki = _wiki()
-        selected_ids = {row["id"] for row in rows}
-        references = {item_id: [] for item_id in selected_ids}
-        for page in sorted(_topic_pages(wiki), key=lambda page: page.title.casefold()):
-            for item_id in set(page.meta.get("sources") or []) & selected_ids:
-                references[item_id].append(page)
-        groups: dict[date, list] = {}
-        for row in rows:
-            registered = datetime.fromisoformat(row["read_at"]).astimezone()
-            page = _review_material_page(wiki, row["id"])
-            resource = row["resource_path"]
-            kind = page.kind if page else classify_material(row)
-            if kind == "other" and (resource or "").lower().endswith(".pdf"):
-                kind = "pdf"
-            elif kind == "other" and row["extract_method"] == "manual_text":
-                kind = "text"
-            groups.setdefault(registered.date(), []).append({
-                "row": row, "registered": registered, "page": page, "kind": kind,
-                "url": safe_url(row["url"]),
-                "pdf": resource if (resource or "").lower().endswith(".pdf") else None,
-                "references": references[row["id"]],
-            })
-        last_week = today - timedelta(days=7 + today.weekday())
         return templates.TemplateResponse(request, "reading_review.html", {
-            "groups": groups, "start": start, "end": end - timedelta(days=1),
-            "topic_changes": _review_topic_changes(wiki, start, end),
+            "view": view, "start": start, "end": end - timedelta(days=1),
+            "groups": _review_material_groups(wiki, rows) if view == "materials" else {},
+            "topic_changes": _review_topic_changes(wiki, start, end) if view == "concepts" else [],
             "prev_week": start - timedelta(days=7), "next_week": end,
-            "today": today, "last_week": last_week, "count": len(rows),
+            "today": today, "count": len(rows),
         })
 
     @app.get("/wiki", response_class=HTMLResponse)

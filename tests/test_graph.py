@@ -53,8 +53,12 @@ def test_graph_endpoints(env):
     client = TestClient(create_app())
     data = json.loads(client.get("/wiki/graph.json").text)
     assert len(data["nodes"]) == 4 and len(data["edges"]) == 3
-    assert client.get("/wiki/graph").status_code == 200
-    assert 'href="/wiki/graph"' in client.get("/wiki").text
+    response = client.get("/wiki/graph")
+    assert response.status_code == 200
+    graph_views = response.text.split('aria-label="知识库视图">')[1].split("</nav>")[0]
+    assert 'href="/wiki/graph" aria-current="page">关系图谱' in graph_views
+    assert 'href="/wiki">知识页面' in graph_views and "/wiki/reading-review" not in graph_views
+    assert 'href="/wiki" aria-current="page">知识页面' in client.get("/wiki").text
 
 
 def test_empty_graph_shows_guide(env):

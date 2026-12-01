@@ -3,7 +3,6 @@
 {% block content %}
 <header class="page-header">
   <div><p class="eyebrow">材料入口</p><h1>添加材料</h1><p class="meta">从链接、论文、文件或文本开始，默认加入稍后阅读。已读内容可以直接登记学习记录。</p></div>
-  <div class="page-actions"><a class="fb" href="/sources">关注持续更新的主页</a></div>
 </header>
 <p class="toolbar"><a class="fb" href="/task-history">任务记录{% if task_count %}（{{ task_count }}）{% endif %}</a><span class="meta">{% if active_task_count %}{{ active_task_count }} 项运行中或等待选择。{% endif %}切页或重启后仍可返回查看；旧日志不在此堆叠。</span></p>
 {% if remedy %}<section class="panel"><h2>补充无法访问的原文</h2><p class="help">原站拒绝了上次访问。保留下方原链接作为来源，粘贴你有权使用的正文或上传 PDF；明确提供正文后不会再次请求原站。登录或 Cookie 不保证能解决 403。</p></section>{% endif %}
