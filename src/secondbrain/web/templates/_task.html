@@ -1,26 +1,35 @@
-{# 保留既有 kind 片段入口；材料与独立详情固定记录 ID，避免新任务替换旧结果。 #}
-<div class="task" id="task-{{ kind }}"{% if task and task.running %} hx-get="{% if detail or kind == 'manual_add' %}/task-history/{{ task.id }}/fragment{% else %}/tasks/{{ kind }}{% endif %}{% if refresh_on_done %}?refresh=1{% endif %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+{% set view = task_view|default("inline") %}
+<div class="task" id="task-{{ kind }}"{% if task and task.running %} hx-get="{% if view != 'inline' or kind == 'manual_add' %}/task-history/{{ task.id }}/fragment?view={{ view }}{% if refresh_on_done %}&amp;refresh=1{% endif %}{% else %}/tasks/{{ kind }}{% if refresh_on_done %}?refresh=1{% endif %}{% endif %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   {% if message %}<p class="refresh">{{ message }}</p>{% endif %}
-  {% if task and (not task.dismissed or detail) %}
-  <p class="meta" data-task-status="{{ task.status }}">
-    {{ task.title }} ·
-    {% if task.running %}运行中…{% elif task.status == "waiting" %}等待选择 · 尚未导入{% elif task.status == "resolved" %}历史候选 · 已选择{% elif task.status == "not_found" %}未找到 · 未导入{% elif task.status == "done" %}✓ 完成{% elif task.status == "partial" %}部分完成 · 有失败{% elif task.status == "interrupted" %}任务中断{% else %}✗ 失败{% endif %}
-    · 用时 {{ task.elapsed_seconds }} 秒
-  </p>
-  <p class="meta"><a href="/task-history/{{ task.id }}">任务详情</a> · <a href="/task-history">全部任务</a></p>
-  {% if task.lines %}<details><summary>运行日志（{{ task.lines|length }} 行）</summary><pre class="log">{{ task.lines | join("\n") }}</pre></details>{% endif %}
+  {% if task and (not task.dismissed or view != 'inline') %}
+  <div class="task-overview">
+    {% if view == 'inline' %}<strong>{{ task.title }}</strong>{% endif %}
+    <span class="task-status" data-task-status="{{ task.status }}">{{ '等待选择 · 尚未导入' if task.status == 'waiting' else task_status_titles.get(task.status, task.status) }}</span>
+    {% if view == 'detail' %}
+    <span class="meta">开始于 <time datetime="{{ task.started.astimezone().isoformat() }}">{{ task.started.astimezone().strftime('%Y-%m-%d %H:%M') }}</time></span>
+    {% endif %}
+    {% if view != 'inline' %}<span class="meta">用时 {{ task.elapsed_seconds }} 秒</span>{% endif %}
+    {% if view != 'detail' %}<a class="task-detail-link" href="/task-history/{{ task.id }}">查看任务详情</a>{% endif %}
+  </div>
   {% if task.error %}<p class="refresh">✗ {{ task.error }}</p>{% endif %}
   {% if task.error and kind == "manual_add" %}{% for url in task.result.submitted_urls %}<p><a class="fb small" href="/add?url={{ url|urlencode }}&amp;remedy=1">保留原链接，粘贴正文 / 上传 PDF 补救</a></p>{% endfor %}{% endif %}
-  {% if kind.startswith("paper-") and task.result.status %}
-    <details open><summary>查看 / 收起论文结果</summary>
+  {% if kind.startswith("paper-") and task.result.status and not task.result.quick_capture %}
+    <section class="task-outcome" aria-label="论文结果">
     {% with result=task.result %}{% include "_paper_result.html" %}{% endwith %}
-    </details>
+    </section>
   {% endif %}
   {% if task.result.quick_capture %}
+    {% if kind.startswith("paper-") and task.result.status and not task.result.capture_item_id %}
+      <section class="task-outcome" aria-label="论文结果">
+      {% with result=task.result %}{% include "_paper_result.html" %}{% endwith %}
+      </section>
+    {% endif %}
+    {% if task.result.capture_item_id or task.status != "waiting" %}
     {% with result=task.result %}{% include "_quick_capture_result.html" %}{% endwith %}
+    {% endif %}
   {% endif %}
   {% if task.result and not task.running and not kind.startswith("paper-") and not task.result.quick_capture %}
-    <details open><summary>查看 / 收起任务结果</summary>
+    <section class="task-outcome" aria-label="任务结果">
     {% if kind.startswith("read-") %}
       {% set summary=task.result.ingest %}
       <p>{% if task.result.cached %}已复用现有知识整理，无新增模型调用。{% else %}已登记阅读；新建 {{ summary.created|length }} 页，更新 {{ summary.updated|length }} 页。{% endif %}</p>
@@ -35,12 +44,7 @@
       {% for error in task.result.errors %}<p class="refresh">{{ error }}</p>{% endfor %}
       <p class="meta">累计费用 ${{ "%.4f"|format(task.result.cost|default(0)) }} · 仅明确采用才修改正文</p>
     {% elif kind == "wiki_ingest" or kind.startswith("wiki-") %}
-      <p>新建：{% for s in task.result.created %}<a href="/wiki/page/{{ s }}">{{ wiki_title(s) }}</a>{% if not loop.last %}、{% endif %}{% else %}无{% endfor %}</p>
-      <p>更新：{% for s in task.result.updated %}<a href="/wiki/page/{{ s }}">{{ wiki_title(s) }}</a>{% if not loop.last %}、{% endif %}{% else %}无{% endfor %}</p>
-      <p class="meta">已记录费用 ${{ "%.4f" | format(task.result.cost) }}{% if task.result.failures %} · 失败 {{ task.result.failures }} 条{% endif %}</p>
-      {% if task.result.get('items') %}<ul>{% for item in task.result['items'] %}
-        <li><a href="/item/{{ item.id }}">{{ item.title }}</a> · {{ {'processed':'已整理','cached':'复用缓存（未调用模型）','failed':'失败','skipped':'未尝试'}.get(item.status, item.status) }}{% if item.error %}：{{ item.error }}{% endif %}{% for warning in item.rejected %}<p class="meta">未采用：{{ warning }}</p>{% endfor %}</li>
-      {% endfor %}</ul>{% endif %}
+      {% include "_task_wiki_result.html" %}
     {% elif kind == "run" %}
       <p class="meta">估算费用 ${{ "%.4f" | format(task.result.cost) }} · <a href="/recommendations">查看每日推荐</a></p>
     {% elif kind == "manual_add" %}
@@ -69,10 +73,17 @@
         </li>{% endfor %}</ul>
       <a class="fb small" href="/sources">刷新来源列表</a>
     {% endif %}
-    </details>
+    </section>
   {% endif %}
-  {% if not task.running and task.status != "waiting" and not task.dismissed %}
-  <div class="toolbar"><form action="/task-history/{{ task.id }}/dismiss" method="post" hx-post="/task-history/{{ task.id }}/dismiss" hx-target="#task-{{ kind }}" hx-swap="outerHTML"><button class="fb small" type="submit">收起反馈（保留记录）</button></form><form action="/task-history/delete" method="post"><input type="hidden" name="task_ids" value="{{ task.id }}"><button class="fb small" type="submit">删除记录…</button></form></div>
+  {% if view == 'detail' and task.lines %}
+  <details class="task-log" data-task-log><summary>运行日志 <span class="meta">{{ task.lines|length }} 行</span></summary><pre class="log" tabindex="0">{{ task.lines | join("\n") }}</pre></details>
+  {% endif %}
+  {% if not task.running and task.status != 'waiting' %}
+  {% if view == 'inline' and not task.dismissed %}
+  <form action="/task-history/{{ task.id }}/dismiss" method="post" hx-post="/task-history/{{ task.id }}/dismiss" hx-target="#task-{{ kind }}" hx-swap="outerHTML"><button class="fb ghost small" type="submit">收起反馈</button></form>
+  {% elif view == 'detail' %}
+  <details class="task-actions"><summary>管理这条记录</summary><form method="post" action="/task-history/delete"><input type="hidden" name="task_ids" value="{{ task.id }}"><button type="submit" class="fb danger small">删除记录…</button></form></details>
+  {% endif %}
   {% endif %}
   {% endif %}
 </div>

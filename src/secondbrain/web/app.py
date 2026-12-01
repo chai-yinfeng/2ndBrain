@@ -100,6 +100,33 @@ def _wiki_title(context, slug: str) -> str:
     return request.state.wiki_titles.get(slug, "知识页")
 
 
+def _task_materials(task: Task) -> list[dict]:
+    result = task.result
+    materials = {}
+    for item in result.get("results") or []:
+        if item_id := item.get("item_id"):
+            materials[item_id] = item.get("title") or ""
+    for item in (result.get("items") or []) + ((result.get("ingest") or {}).get("items") or []):
+        if item_id := item.get("id"):
+            materials[item_id] = item.get("title") or ""
+    item_id = result.get("capture_item_id") or result.get("material_id") or result.get("item_id")
+    if item_id:
+        materials.setdefault(item_id, (result.get("selected") or {}).get("title", ""))
+    if match := re.fullmatch(r"(?:wiki|read|summary)-(\d+)", task.kind):
+        materials.setdefault(int(match[1]), "")
+    return [{"id": item_id, "title": title} for item_id, title in materials.items()]
+
+
+def _task_category(kind: str) -> str:
+    if kind.startswith(("paper-", "capture-")) or kind == "manual_add":
+        return "导入材料"
+    if kind.startswith(("wiki", "read-", "rewrite-")):
+        return "知识整理"
+    if kind.startswith("source-") or kind == "sources-repair":
+        return "信源维护"
+    return {"run": "推荐", "summary": "速读"}.get(kind.split("-", 1)[0], "后台任务")
+
+
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
 templates.env.globals.update(
     feedback_kinds=db.FEEDBACK_KINDS,
@@ -110,6 +137,12 @@ templates.env.globals.update(
     version=__version__,
     static_asset=_static_asset,
     wiki_title=_wiki_title,
+    task_category=_task_category,
+    task_materials=_task_materials,
+    task_status_titles={
+        "running": "运行中", "waiting": "等待选择", "resolved": "已选择", "not_found": "未找到",
+        "done": "完成", "partial": "部分完成", "failed": "失败", "interrupted": "已中断",
+    },
 )
 
 
@@ -568,7 +601,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     capture_previews: dict[str, dict] = {}
 
     def task_fragment(
-        request: Request, kind: str, message: str | None = None, refresh: bool = False
+        request: Request, kind: str, message: str | None = None, refresh: bool = False,
+        view: str = "inline",
     ) -> HTMLResponse:
         """refresh：首页的"开始今日过滤"轮询；任务完成时让 HTMX 刷新整页（HX-Refresh）。"""
         task = tasks.get(kind)
@@ -584,7 +618,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             {
                 "kind": kind, "task": task, "message": message,
                 "refresh_on_done": refresh, "paper_page": paper_page,
-                "detail": request.url.path.startswith("/task-history/"),
+                "task_view": view,
             },
         )
         if refresh and task is not None and not task.running and (
@@ -1341,7 +1375,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             paper_page = _wiki().material_page(task.result["material_id"])
         return templates.TemplateResponse(
             request, "paper_result.html",
-            {"kind": kind, "task": task, "paper_page": paper_page, "detail": True},
+            {"kind": kind, "task": task, "paper_page": paper_page, "task_view": "result"},
         )
 
     @app.post("/papers/choose", response_class=HTMLResponse)
@@ -1680,13 +1714,31 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     @app.get("/task-history", response_class=HTMLResponse)
     def task_history(request: Request) -> HTMLResponse:
         include_dismissed = request.query_params.get("closed") == "1"
+        manage = request.query_params.get("manage") == "1"
         records = tasks.records(include_dismissed=include_dismissed)
         try:
             offset = max(0, int(request.query_params.get("offset", "0")))
         except ValueError as exc:
             raise HTTPException(400, "分页位置必须为整数") from exc
+        groups: dict[date, list] = {}
+        for record in records[offset:offset + 30]:
+            groups.setdefault(record.started.astimezone().date(), []).append(record)
+        with _conn() as conn:
+            material_ids = {
+                material["id"] for group in groups.values() for record in group
+                for material in _task_materials(record) if not material["title"]
+            }
+            material_titles = {}
+            for item_id in material_ids:
+                canonical_id = db.resolve_material_id(conn, item_id)
+                row = conn.execute(
+                    "SELECT title FROM items WHERE id = ?", (canonical_id,),
+                ).fetchone()
+                if row:
+                    material_titles[item_id] = row["title"]
         return templates.TemplateResponse(request, "task_history.html", {
-            "records": records[offset:offset + 30], "offset": offset,
+            "groups": groups, "offset": offset, "manage": manage,
+            "material_titles": material_titles,
             "has_more": len(records) > offset + 30, "include_dismissed": include_dismissed,
             "cleared": request.query_params.get("cleared"),
         })
@@ -1719,11 +1771,13 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
 
     @app.get("/task-history/{task_id}/fragment", response_class=HTMLResponse)
     def task_record_fragment(
-        request: Request, task_id: str, refresh: str | None = None
+        request: Request, task_id: str, refresh: str | None = None, view: str = "detail",
     ) -> HTMLResponse:
         if tasks.get(task_id) is None:
             raise HTTPException(404, "任务记录不存在")
-        return task_fragment(request, task_id, refresh=bool(refresh))
+        if view not in {"inline", "result", "detail"}:
+            raise HTTPException(400, "未知任务视图")
+        return task_fragment(request, task_id, refresh=bool(refresh), view=view)
 
     @app.post("/task-history/{task_id}/dismiss", response_class=HTMLResponse)
     def task_dismiss(request: Request, task_id: str):
@@ -1746,7 +1800,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             if task.kind.startswith("paper-") and task.result.get("material_id") else None
         )
         return templates.TemplateResponse(request, "paper_result.html", {
-            "kind": task.kind, "task": task, "paper_page": paper_page, "detail": True,
+            "kind": task.kind, "task": task, "paper_page": paper_page, "task_view": "detail",
         })
 
     @app.post("/tasks/{kind}", response_class=HTMLResponse)

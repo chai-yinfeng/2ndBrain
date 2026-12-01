@@ -46,4 +46,5 @@
   {% if result.ingest %}{% for error in result.ingest.errors %}<p>{{ error }}</p>{% endfor %}{% endif %}
 </details>
 {% endif %}
+<p class="meta"><a class="task-detail-link" href="/task-history/{{ task.id }}">查看任务详情</a></p>
 </section>

@@ -472,7 +472,16 @@ def test_manual_batch_failure_and_closed_feedback_keep_own_results(paper_env):
         assert sum(r["status"] == "失败" for r in second.result["results"]) == 1
         page = client.get(f"/task-history/{second.id}").text
         assert 'data-task-status="partial"' in page and "unavailable" in page
-        assert "<summary>运行日志" in page and "<details><summary>运行日志" in page
+        assert page.count("<summary>运行日志") == 1
+        assert "查看任务详情" not in page
+        summary = client.get(f"/task-history/{second.id}/fragment?view=inline").text
+        assert "运行日志" not in summary and "查看任务详情" in summary
+        assert "unavailable" in summary
+        history = client.get("/task-history").text
+        assert "关联材料" in history and "开始时间" in history
+        assert 'form="task-delete"' not in history
+        management = client.get("/task-history?manage=1").text
+        assert f'value="{second.id}" form="task-delete"' in management
         invalid = client.post("/add", data={"state": "later"})
         assert "unavailable" not in invalid.text
         client.post(f"/task-history/{second.id}/dismiss")

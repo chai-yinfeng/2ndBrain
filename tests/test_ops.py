@@ -137,10 +137,13 @@ def test_web_run_task(env):
 
     resp = client.post("/tasks/run")
     assert resp.status_code == 200 and 'id="task-run"' in resp.text
-    wait(client.app.state.tasks.get("run"))
+    task = client.app.state.tasks.get("run")
+    wait(task)
     status = client.get("/tasks/run").text
     assert 'data-task-status="done"' in status and "hx-trigger" not in status  # 结束后停止轮询
-    assert "LLM 后端：fake" in status and "估算费用" in status
+    assert "运行日志" not in status and "估算费用" in status
+    detail = client.get(f"/task-history/{task.id}").text
+    assert "LLM 后端：fake" in detail and detail.count("<summary>运行日志") == 1
     assert client.get("/tasks/nope").status_code == 404
 
 

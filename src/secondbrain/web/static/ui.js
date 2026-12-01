@@ -24,6 +24,30 @@
     }
   });
   document.addEventListener("DOMContentLoaded", () => {
+    const taskDelete = document.getElementById("task-delete");
+    if (taskDelete) {
+      const boxes = [...document.querySelectorAll('input[form="task-delete"]')];
+      const count = document.getElementById("task-selection-count");
+      const submit = taskDelete.querySelector('button[type="submit"]');
+      const syncSelection = () => {
+        const selected = boxes.filter(box => box.checked).length;
+        submit.disabled = selected === 0;
+        count.textContent = selected ? `已选择 ${selected} 条` : "";
+      };
+      boxes.forEach(box => box.addEventListener("change", syncSelection));
+      syncSelection();
+    }
+    let openedLog = "";
+    document.addEventListener("htmx:beforeSwap", event => {
+      const target = event.detail.target;
+      if (target.querySelector("[data-task-log][open]")) openedLog = target.id;
+    });
+    document.addEventListener("htmx:afterSwap", () => {
+      if (!openedLog) return;
+      const log = document.getElementById(openedLog)?.querySelector("[data-task-log]");
+      if (log) log.open = true;
+      openedLog = "";
+    });
     const capture = document.querySelector("[data-capture]");
     const upload = capture?.querySelector('input[type="file"]');
     if (upload) {
