@@ -13,7 +13,16 @@ mkdir -p "$(dirname "$output")"
 staging="$(mktemp -d "$(dirname "$output")/.secondbrain-app.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 bundle="$staging/Second Brain.app"
-mkdir -p "$bundle/Contents/MacOS" "$staging/module-cache"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$staging/module-cache"
+iconset="$staging/SecondBrain.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+  /usr/bin/sips -z "$size" "$size" "$project/macos/assets/SecondBrain.png" \
+    --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  /usr/bin/sips -z "$((size * 2))" "$((size * 2))" "$project/macos/assets/SecondBrain.png" \
+    --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+/usr/bin/iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/SecondBrain.icns"
 plist="$bundle/Contents/Info.plist"
 cat > "$plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -21,6 +30,7 @@ cat > "$plist" <<'PLIST'
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>local.secondbrain.menubar</string>
   <key>CFBundleExecutable</key><string>SecondBrain</string>
+  <key>CFBundleIconFile</key><string>SecondBrain.icns</string>
   <key>CFBundleName</key><string>Second Brain</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSUIElement</key><true/>

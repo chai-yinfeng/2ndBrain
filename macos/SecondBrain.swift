@@ -16,13 +16,68 @@ private enum ServiceStatus {
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .stopped: return "circle"
-        case .starting, .stopping: return "ellipsis.circle"
-        case .running: return "checkmark.circle.fill"
-        case .unreachable, .failed: return "exclamationmark.circle"
+    var image: NSImage {
+        let image = NSImage(size: NSSize(width: 22, height: 18), flipped: false) { _ in
+            NSColor.black.set()
+            for mirrored in [false, true] {
+                func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+                    NSPoint(x: mirrored ? 16 - x : x, y: y)
+                }
+
+                let outline = NSBezierPath()
+                outline.lineWidth = 1.25
+                outline.lineCapStyle = .round
+                outline.lineJoinStyle = .round
+                outline.move(to: point(7.1, 3.3))
+                outline.curve(to: point(7.1, 13.6), controlPoint1: point(7.1, 6.7),
+                              controlPoint2: point(7.1, 10.2))
+                outline.curve(to: point(3.4, 13.3), controlPoint1: point(7.0, 16.0),
+                              controlPoint2: point(3.9, 16.1))
+                outline.curve(to: point(1.8, 9.1), controlPoint1: point(1.2, 13.5),
+                              controlPoint2: point(0.8, 10.5))
+                outline.curve(to: point(3.3, 4.7), controlPoint1: point(0.2, 7.5),
+                              controlPoint2: point(1.3, 4.9))
+                outline.curve(to: point(7.1, 3.3), controlPoint1: point(3.4, 2.1),
+                              controlPoint2: point(6.5, 1.4))
+                outline.stroke()
+
+                let neuralPath = NSBezierPath()
+                neuralPath.lineWidth = 0.95
+                neuralPath.lineCapStyle = .round
+                neuralPath.move(to: point(6.9, 7.1))
+                neuralPath.curve(to: point(4.2, 9.8), controlPoint1: point(5.2, 7.1),
+                                 controlPoint2: point(4.2, 8.4))
+                neuralPath.stroke()
+                let node = point(4.2, 9.8)
+                NSBezierPath(ovalIn: NSRect(x: node.x - 1, y: node.y - 1,
+                                            width: 2, height: 2)).fill()
+            }
+
+            switch self {
+            case .running, .starting, .stopping:
+                let sparkle = NSBezierPath()
+                sparkle.move(to: NSPoint(x: 19, y: 15.6))
+                for (x, y) in [(19.8, 13.0), (21.6, 12.2), (19.8, 11.4), (19.0, 8.8),
+                               (18.2, 11.4), (16.4, 12.2), (18.2, 13.0)] {
+                    sparkle.line(to: NSPoint(x: x, y: y))
+                }
+                sparkle.close()
+                if case .running = self { sparkle.fill() }
+                else { sparkle.lineWidth = 0.8; sparkle.stroke() }
+            case .stopped:
+                let ring = NSBezierPath(ovalIn: NSRect(x: 17.5, y: 9, width: 3, height: 3))
+                ring.lineWidth = 0.9
+                ring.stroke()
+            case .unreachable, .failed:
+                NSBezierPath(roundedRect: NSRect(x: 18.45, y: 11.1, width: 1.1, height: 4),
+                             xRadius: 0.55, yRadius: 0.55).fill()
+                NSBezierPath(ovalIn: NSRect(x: 18.4, y: 8.8, width: 1.2, height: 1.2)).fill()
+            }
+            return true
         }
+        image.isTemplate = true
+        image.accessibilityDescription = title
+        return image
     }
 }
 
@@ -91,7 +146,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
 
     private func renderStatus() {
         statusLine.title = status.title
-        item.button?.image = NSImage(systemSymbolName: status.symbol, accessibilityDescription: status.title)
+        item.button?.image = status.image
         item.button?.toolTip = "Second Brain · \(status.title)"
         if case .running = status { openItem.isEnabled = true } else { openItem.isEnabled = false }
         startItem.isEnabled = server == nil
