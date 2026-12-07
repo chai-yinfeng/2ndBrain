@@ -21,19 +21,28 @@ _QUOTA = {
 class ChatGPTBackend:
     name = "chatgpt"
 
-    def __init__(self, settings, account, model):
+    def __init__(self, settings, account, model, *, override=False):
         if not account or not model:
             raise LLMError("请在设置中选择 ChatGPT 账号并配置知识整理模型")
         self.settings = settings
         self.account = account
         self.model = model
+        # override：本次运行显式指定的模型（ADR 0036），不必等于设置中选定的模型，
+        # 但仍须在当前账号的模型目录中；账号核对不变。
+        self.override = override
 
     def model_name(self, _tier):
         return self.model
 
     def _respond(self, messages, *, json_output=False):
         accounts = Accounts()
-        if accounts.selection() != (self.account, self.model):
+        active, selected = accounts.selection()
+        if active != self.account:
+            raise LLMError("ChatGPT 账号或模型已变更，请重新确认")
+        if self.model != selected and not (self.override and self.model in {
+            choice["id"] for profile in accounts.profiles() if profile["id"] == active
+            for choice in profile["models"]
+        }):
             raise LLMError("ChatGPT 账号或模型已变更，请重新确认")
         token = accounts.access(self.account)
         # SIWC preview requires a stateless stream and disallows max_output_tokens.

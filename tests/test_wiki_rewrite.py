@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from secondbrain import config, db
+from secondbrain import config, db, ops
 from secondbrain.llm.base import LLMError, Usage
 from secondbrain.models import FilterSettings, ModelPrice
 from secondbrain.wiki import rewrite
@@ -68,7 +68,7 @@ def workspace(tmp_path, monkeypatch):
     ))
     wiki.write_raw(7, "真实来源标题", "https://example.test/source", "真实来源的正文证据。")
     backend = ReplyBackend()
-    monkeypatch.setattr(rewrite, "make_backend", lambda *args: backend)
+    monkeypatch.setattr(ops, "make_backend", lambda *args: backend)
     fs = FilterSettings()
     monkeypatch.setattr(config, "pipeline_settings", lambda settings: fs)
     return data, page.path, backend, fs

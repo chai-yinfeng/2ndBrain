@@ -6,7 +6,6 @@ import hashlib
 import html
 import json
 import math
-import os
 import re
 import sqlite3
 from collections.abc import Callable
@@ -17,7 +16,7 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from secondbrain import config, db
-from secondbrain.llm.base import LLMError, Usage, make_backend
+from secondbrain.llm.base import LLMError, Usage
 from secondbrain.llm.schemas import SourceProfile
 from secondbrain.llm.usage import full_price, record_call
 from secondbrain.models import SourceConfig
@@ -260,9 +259,16 @@ def analyze_source(source_id: str, echo: Callable[[str], None], *, force: bool =
         input_hash = hashlib.sha256((system + "\n" + user).encode()).hexdigest()
         if cached is not None and cached["input_hash"] == input_hash and not force:
             return cached
-        name = config.llm_backend(settings)
+        from secondbrain import ops
+
+        # 后端与其他 LLM 路径相同（ADR 0038）；ChatGPT 套餐不按 token 计价，不做价格表检查。
+        try:
+            name, fs, account = ops.llm_destination(settings, fs)
+        except ops.OpsError as exc:
+            raise SourceAnalysisError(str(exc)) from exc
+        priced = name not in ("fake", ops.PLAN_BACKEND)
         model = "fake-cheap" if name == "fake" else fs.llm.models["cheap"]
-        if name != "fake" and model not in fs.pricing:
+        if priced and model not in fs.pricing:
             raise SourceAnalysisError(f"模型 {model} 没有价格配置，无法执行费用保护，未调用。")
         # 保留既有后端的两次校验机会，但限制本操作输出；绝不提高配置上限。
         output_tokens = min(MAX_OUTPUT_TOKENS, fs.llm.max_tokens["cheap"], fs.llm.max_tokens_cap)
@@ -279,7 +285,11 @@ def analyze_source(source_id: str, echo: Callable[[str], None], *, force: bool =
             raise SourceAnalysisError("预估费用超过 run.max_cost_usd 上限，未调用模型。")
         echo(f"来源分类：{len(payload['samples'])} 条样本，预估上限 ${estimate:.4f}")
         config.load_env()
-        backend = make_backend(name, llm_settings, os.environ.get("DEEPSEEK_API_KEY"))
+        try:
+            backend = ops.llm_backend_for(name, settings, fs.model_copy(update={
+                "llm": llm_settings}), account)
+        except ops.OpsError as exc:
+            raise SourceAnalysisError(str(exc)) from exc
         db.upsert_sources(conn, [source])
         now = datetime.now(UTC)
         usage = None
@@ -292,7 +302,7 @@ def analyze_source(source_id: str, echo: Callable[[str], None], *, force: bool =
             if any(label.strip().casefold() in _ACQUISITION
                    for label in profile["domains"] + profile["content_kinds"]):
                 raise SourceAnalysisError("模型把获取方式作为分类，拒绝保存。", usage)
-            if usage.model not in fs.pricing and name != "fake":
+            if priced and usage.model not in fs.pricing:
                 raise SourceAnalysisError("模型返回未知价格，调用用量已记录，保留旧分类。", usage)
             actual = full_price(usage, fs.pricing)
             if actual > fs.run.max_cost_usd:

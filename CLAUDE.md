@@ -9,7 +9,7 @@ Second Brain：个人"知识过滤 + 分级推荐 + 知识 wiki"系统。信源�
 - Python 3.12 + uv（src 布局，包名 `secondbrain`），CLI 用 Typer，入口命令 `sb`
 - SQLite（`data/brain.db`）；wiki 为 Markdown（Obsidian 兼容）
 - Web：FastAPI + Jinja2 + HTMX（M3 起）
-- LLM：统一后端接口，默认 DeepSeek（OpenAI 兼容），`fake` 后端用于离线测试
+- LLM：统一后端接口，默认 DeepSeek（OpenAI 兼容），可选 ChatGPT 套餐后端，所有 LLM 路径共用一个后端（`llm.backend`）；`fake` 后端用于离线测试
 - 质量：ruff（line-length 100）、pytest
 - 输出语言：中文，术语和原文标题保留英文
 
@@ -36,7 +36,7 @@ data/                运行时数据（gitignore），可用 SB_DATA_DIR 覆盖
 .env                 密钥（gitignore）；模板见 .env.example
 ```
 
-配置读取规则：`config/settings.yaml` 存在时深合并覆盖在 `config/settings.example.yaml` 之上（dict 递归，list 与标量直接替换），不存在时只用 example；环境变量 `SB_LLM_BACKEND` 覆盖 settings 中的 `llm.backend`；`.env` 中的值不覆盖已存在的环境变量。`SB_CONFIG_DIR` / `SB_ENV_FILE` 可覆盖配置目录与 .env 路径（验收与测试用）。
+配置读取规则：`config/settings.yaml` 存在时深合并覆盖在 `config/settings.example.yaml` 之上（dict 递归，list 与标量直接替换），不存在时只用 example；环境变量 `SB_LLM_BACKEND` 覆盖 settings 中的 `llm.backend`；旧键 `wiki_backend: chatgpt` 是 `llm.backend: chatgpt` 的兼容别名，与另一个显式 `llm.backend` 冲突时报错；`.env` 中的值不覆盖已存在的环境变量。`SB_CONFIG_DIR` / `SB_ENV_FILE` 可覆盖配置目录与 .env 路径（验收与测试用）。
 
 ## 开发流程
 

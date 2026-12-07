@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from secondbrain import config, db, ops
 from secondbrain.llm import chatgpt, chatgpt_auth
 from secondbrain.llm.base import LLMError, Usage
-from secondbrain.llm.schemas import WikiPlan
+from secondbrain.llm.schemas import SearchTerms, WikiPlan
 from secondbrain.web.app import create_app
 
 
@@ -115,15 +115,21 @@ def test_local_settings_and_explicit_provider(authorized, monkeypatch):
     assert client.post("/ops/chatgpt/use", data={"model": "hidden"}).status_code == 409
     assert client.post("/ops/chatgpt/use", data={"model": "gpt-test"}).status_code == 200
     settings, fs, _ = ops._settings()
-    backend, wiki, account = ops.wiki_destination(settings, fs)
+    # 唯一开关是 llm.backend（ADR 0038）；环境变量 SB_LLM_BACKEND 仍然覆盖它
+    assert config.user_settings()["llm"]["backend"] == "chatgpt"
+    assert "wiki_backend" not in config.user_settings()
+    assert config.llm_backend(settings) == "fake"
+    assert ops.llm_destination(settings, fs)[0] == "fake"
+    monkeypatch.delenv("SB_LLM_BACKEND")
+    backend, wiki, account = ops.llm_destination(settings, fs)
     assert backend == "chatgpt" and account == "oaiapp_demo"
     assert wiki.llm.models["strong"] == "gpt-test" and not wiki.pricing
-    assert config.llm_backend(settings) == "fake"
     assert "使用 ChatGPT 套餐" in client.get("/").text
     with pytest.raises(ops.OpsError, match="账号已变更"):
         ops.ingest_items([], print, expected_backend="chatgpt", expected_account="other")
-    monkeypatch.setattr(chatgpt.ChatGPTBackend, "complete_json", lambda *_: (
-        WikiPlan(summary="A compiled summary."), Usage("gpt-test", 25, 0, 25, 3),
+    monkeypatch.setattr(chatgpt.ChatGPTBackend, "complete_json", lambda _, __, schema, ___: (
+        SearchTerms() if schema is SearchTerms else WikiPlan(summary="A compiled summary."),
+        Usage("gpt-test", 25, 0, 25, 3),
     ))
     item = ops.add_manual([], print, text="A source for verified plan usage.",
                           title="Test material")["results"][0]["item_id"]
@@ -141,6 +147,7 @@ def test_local_settings_and_explicit_provider(authorized, monkeypatch):
     assert remote.post("/ops/chatgpt/connect").status_code == 403
     assert client.post("/ops/chatgpt/default").status_code == 200
     assert "wiki_backend" not in config.user_settings()
+    assert config.configured_llm_backend(config.load_settings()) == "deepseek"
 
 
 def test_stream_requires_completion_and_preserves_json_validation(monkeypatch):

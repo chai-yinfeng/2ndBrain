@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from secondbrain import config, db
+from secondbrain import config, db, ops
 from secondbrain import source_analysis as analysis
 from secondbrain.llm.base import LLMError, Usage
 from secondbrain.llm.fake import FakeBackend
@@ -125,7 +125,7 @@ def test_analysis_persists_profile_without_touching_materials_or_manual_tags(ana
 def test_same_input_cache_requires_no_key_or_backend(analysis_env, monkeypatch):
     first = analysis.analyze_source("research", lambda _: None)
     monkeypatch.setenv("SB_LLM_BACKEND", "deepseek")
-    monkeypatch.setattr(analysis, "make_backend", _forbidden)
+    monkeypatch.setattr(ops, "make_backend", _forbidden)
     monkeypatch.setattr(config, "load_env", _forbidden)
     cached = analysis.analyze_source("research", lambda _: None)
     assert cached["cached"] is True
@@ -152,7 +152,7 @@ def test_no_samples_refuses_even_with_manual_tags(analysis_env, monkeypatch, fai
         def failed(*args):
             raise FetchError("network unavailable")
         monkeypatch.setattr(analysis, "preview_source", failed)
-    monkeypatch.setattr(analysis, "make_backend", _forbidden)
+    monkeypatch.setattr(ops, "make_backend", _forbidden)
     with pytest.raises(analysis.SourceAnalysisError, match="真实内容"):
         analysis.analyze_source("research", lambda _: None)
     assert _saved_row() is None
@@ -163,7 +163,7 @@ def test_no_samples_refuses_even_with_manual_tags(analysis_env, monkeypatch, fai
                                    "research.example", "research"])
 def test_url_or_site_name_is_not_content_evidence(analysis_env, monkeypatch, title):
     analysis_env["entries"][:] = [RawEntry("https://research.example/about", title)]
-    monkeypatch.setattr(analysis, "make_backend", _forbidden)
+    monkeypatch.setattr(ops, "make_backend", _forbidden)
     with pytest.raises(analysis.SourceAnalysisError, match="真实内容"):
         analysis.analyze_source("research", lambda _: None)
 
@@ -195,7 +195,7 @@ def test_evidence_and_input_are_bounded_and_source_scoped(analysis_env, monkeypa
             captured.append(messages)
             return super().complete_json(messages, schema, tier)
 
-    monkeypatch.setattr(analysis, "make_backend", lambda *args: CapturingFake())
+    monkeypatch.setattr(ops, "make_backend", lambda *args: CapturingFake())
     result = analysis.analyze_source("research", lambda _: None)
     user = captured[0][-1]["content"]
     payload = json.loads(user)
@@ -227,7 +227,7 @@ def test_reference_catalog_tags_are_context_not_evidence(analysis_env, monkeypat
             captured.append(json.loads(messages[-1]["content"]))
             return super().complete_json(messages, schema, tier)
 
-    monkeypatch.setattr(analysis, "make_backend", lambda *args: CapturingFake())
+    monkeypatch.setattr(ops, "make_backend", lambda *args: CapturingFake())
     result = analysis.analyze_source("research", lambda _: None)
     assert captured[0]["context"]["catalog_tags"] == ["Catalog-Only"]
     assert "Catalog-Only" not in result["profile"]["domains"]
@@ -248,7 +248,7 @@ def _real_settings(analysis_env, *, limit=0.5, model="priced", priced=True):
 def test_budget_and_unknown_price_prevent_backend_call(analysis_env, monkeypatch, priced):
     monkeypatch.setenv("SB_LLM_BACKEND", "deepseek")
     _real_settings(analysis_env, limit=0 if priced else 0.5, priced=priced)
-    monkeypatch.setattr(analysis, "make_backend", _forbidden)
+    monkeypatch.setattr(ops, "make_backend", _forbidden)
     with pytest.raises(analysis.SourceAnalysisError, match="上限|价格"):
         analysis.analyze_source("research", lambda _: None)
     assert _calls() == []
@@ -268,7 +268,7 @@ def test_model_failure_persists_usage_and_preserves_old_analysis(
             usage = Usage("fake-cheap", 120, 0, 120, 20) if known_usage else None
             raise LLMError("provider failed", usage)
 
-    monkeypatch.setattr(analysis, "make_backend", lambda *args: FailingFake())
+    monkeypatch.setattr(ops, "make_backend", lambda *args: FailingFake())
     with pytest.raises(analysis.SourceAnalysisError, match="provider failed"):
         analysis.analyze_source("research", lambda _: None, force=True)
     assert _saved_row() == old
@@ -287,7 +287,7 @@ def test_corrupt_old_analysis_is_not_overwritten_or_repaid(analysis_env, monkeyp
     conn.commit()
     conn.close()
     old = _saved_row()
-    monkeypatch.setattr(analysis, "make_backend", _forbidden)
+    monkeypatch.setattr(ops, "make_backend", _forbidden)
     with pytest.raises(analysis.SourceAnalysisError, match="保留原记录"):
         analysis.analyze_source("research", lambda _: None, force=True)
     assert _saved_row() == old
@@ -305,7 +305,7 @@ def test_acquisition_method_is_rejected_and_old_profile_retained(analysis_env, m
             return SourceProfile(domains=["RSS"], content_kinds=[], summary="Invalid",
                                  confidence="low"), Usage("fake-cheap", 10, 0, 10, 10)
 
-    monkeypatch.setattr(analysis, "make_backend", lambda *args: BadFake())
+    monkeypatch.setattr(ops, "make_backend", lambda *args: BadFake())
     with pytest.raises(analysis.SourceAnalysisError, match="获取方式"):
         analysis.analyze_source("research", lambda _: None, force=True)
     assert _saved_row() == old
@@ -315,7 +315,7 @@ def test_acquisition_method_is_rejected_and_old_profile_retained(analysis_env, m
 def test_read_only_functions_never_call_preview_or_backend(analysis_env, monkeypatch):
     analysis.analyze_source("research", lambda _: None)
     monkeypatch.setattr(analysis, "preview_source", _forbidden)
-    monkeypatch.setattr(analysis, "make_backend", _forbidden)
+    monkeypatch.setattr(ops, "make_backend", _forbidden)
     assert analysis.get_source_analysis("research")["cached"] is True
     assert list(analysis.source_analyses()) == ["research"]
 
@@ -331,7 +331,7 @@ def test_real_usage_above_limit_keeps_old_profile_and_records_cost(analysis_env,
             profile, _ = super().complete_json(messages, schema, tier)
             return profile, Usage("priced", 1_000_000, 0, 1_000_000, 0)
 
-    monkeypatch.setattr(analysis, "make_backend", lambda *args: ExpensiveBackend())
+    monkeypatch.setattr(ops, "make_backend", lambda *args: ExpensiveBackend())
     with pytest.raises(analysis.SourceAnalysisError, match="实际费用"):
         analysis.analyze_source("research", lambda _: None, force=True)
     assert _saved_row() == old
@@ -348,7 +348,7 @@ def test_unexpected_returned_model_is_not_silently_free(analysis_env, monkeypatc
             profile, _ = super().complete_json(messages, schema, tier)
             return profile, Usage("unexpected-model", 123, 0, 123, 10)
 
-    monkeypatch.setattr(analysis, "make_backend", lambda *args: UnknownBackend())
+    monkeypatch.setattr(ops, "make_backend", lambda *args: UnknownBackend())
     with pytest.raises(analysis.SourceAnalysisError, match="未知价格"):
         analysis.analyze_source("research", lambda _: None)
     assert _saved_row() is None
@@ -363,3 +363,29 @@ def test_source_profile_limits():
         SourceProfile(domains=["x"] * 7, content_kinds=[], summary="test", confidence="low")
     with pytest.raises(ValidationError):
         SourceProfile(domains=[], content_kinds=["x"] * 5, summary="test", confidence="low")
+
+
+def test_plan_setting_analyzes_with_chatgpt_without_fallback(analysis_env, monkeypatch):
+    """选了 ChatGPT 套餐：来源分析同样走套餐后端，不计 token 费用；账号不可用时报错而不降级。"""
+    from secondbrain.llm import chatgpt, chatgpt_auth
+
+    monkeypatch.delenv("SB_LLM_BACKEND")
+    (analysis_env["config"] / "settings.yaml").write_text("llm:\n  backend: chatgpt\n",
+                                                          encoding="utf-8")
+    profile = {"id": "acct", "connected": True, "model": "model-a",
+               "models": [{"id": "model-a", "label": "A"}]}
+    monkeypatch.setattr(chatgpt_auth.Accounts, "selection", lambda self: ("acct", "model-a"))
+    monkeypatch.setattr(chatgpt_auth.Accounts, "profiles", lambda self: [profile])
+    monkeypatch.setattr(ops, "make_backend", _forbidden)
+
+    def complete_json(self, messages, schema, tier):
+        result, _ = FakeBackend().complete_json(messages, schema, tier)
+        return result, Usage(self.model, 100, 0, 100, 20)
+
+    monkeypatch.setattr(chatgpt.ChatGPTBackend, "complete_json", complete_json)
+    result = analysis.analyze_source("research", lambda _: None)
+    assert result["cost"] == 0 and _calls()[0]["backend"] == "chatgpt"
+    profile["connected"] = False
+    with pytest.raises(analysis.SourceAnalysisError, match="ChatGPT"):
+        analysis.analyze_source("research", lambda _: None, force=True)
+    assert len(_calls()) == 1

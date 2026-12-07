@@ -32,7 +32,7 @@
         {% for href, label, icon, active in [
           ('/later', '阅读列表', 'M9 6h11 M9 12h11 M9 18h11 M4 6h.01 M4 12h.01 M4 18h.01', reading_active),
           ('/wiki/reading-review', '回顾', 'M3 12a9 9 0 1 0 2-6 M3 4v5h5 M12 7v5l3 2', review_active),
-          ('/wiki', '知识库', 'M12 5C8 2 4 3 3 4v15c3-2 6-1 9 1 3-2 6-3 9-1V4c-3-2-6-1-9 1z M12 5v15', knowledge_active),
+          ('/wiki/map', '知识库', 'M12 5C8 2 4 3 3 4v15c3-2 6-1 9 1 3-2 6-3 9-1V4c-3-2-6-1-9 1z M12 5v15', knowledge_active),
           ('/sources', '信源', 'M5 11a8 8 0 0 1 8 8 M5 4a15 15 0 0 1 15 15 M5 19h.01', sources_active)
         ] %}
         <a href="{{ href }}" class="nav-link{% if active %} active{% endif %}"{% if active %} aria-current="{{ 'page' if path == href else 'location' }}"{% endif %}>
@@ -60,6 +60,17 @@
       {% if not add_active %}<a class="fb primary topbar-add mobile-only" href="/">添加材料</a>{% endif %}
     </header>
   {% endwith %}
+    {% set alert = run_alert() %}
+    {% if alert %}
+    <div class="run-alert" role="alert" id="run-alert">
+      <p><strong>{{ '定时任务' if alert.scheduled else '推荐运行' }}未完成</strong>（{{ alert.local_at }}，{{ alert.stage }}）：{{ alert.title }}。{{ alert.reason }}</p>
+      <p class="meta">未完成：{{ alert.unfinished|join('；') }}。{{ '额度刷新后可手动重跑。' if alert.category == 'quota' else '处理后可手动重跑。' }}</p>
+      <div class="toolbar">
+        <form method="post" action="/run-alert/rerun"><button class="fb primary small" type="submit">重跑</button></form>
+        <form method="post" action="/run-alert/dismiss"><button class="fb small" type="submit">关闭提醒</button></form>
+      </div>
+    </div>
+    {% endif %}
     <main id="main-content" tabindex="-1">
       {% block content %}{% endblock %}
     </main>
