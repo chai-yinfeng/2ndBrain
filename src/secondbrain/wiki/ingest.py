@@ -13,13 +13,16 @@ from datetime import UTC, date, datetime
 from secondbrain import db
 from secondbrain.llm.base import LLMBackend, LLMError, Tier, Usage
 from secondbrain.llm.deepseek import VALIDATION_ATTEMPTS
-from secondbrain.llm.schemas import ChunkNotes, PageUpdate, WikiPlan
+from secondbrain.llm.schemas import ChunkNotes, PageUpdate, RelatedVerdicts, SearchTerms, WikiPlan
 from secondbrain.llm.usage import full_price
 from secondbrain.models import FilterSettings
 from secondbrain.pipeline.l2_deep import chunk_text, map_messages, notes_text
 from secondbrain.pipeline.run import PROMPTS_DIR
 from secondbrain.profile.loader import Profile
+from secondbrain.wiki import related as related_mod
+from secondbrain.wiki import search
 from secondbrain.wiki.classification import classify_material
+from secondbrain.wiki.graph import REASON_HEADINGS
 from secondbrain.wiki.relations import (
     filter_machine_links,
     page_identity,
@@ -34,9 +37,12 @@ from secondbrain.wiki.store import (
     new_meta,
     slugify,
 )
+from secondbrain.wiki.topics import link_label, rebuild_derived
 
 # 对每段提要显式限长；超限报错，不截断。汇总输入与费用预检因此都有确定上界。
 MAX_MAP_NOTES_CHARS = 6000
+# relation_context 与 human_guidance 各自的字符上限；预检为检索带来的增量按此预留。
+_CONTEXT_RESERVE_CHARS = 6000 + 6000
 
 
 @dataclass
@@ -50,6 +56,7 @@ class IngestResult:
     calls: list[tuple[str, Usage]] = field(default_factory=list)
     error: str | None = None
     changes: dict = field(default_factory=dict)
+    related: dict = field(default_factory=dict)
 
 
 def _material_text(row: sqlite3.Row) -> tuple[str, str]:
@@ -109,7 +116,7 @@ def promote_material(wiki: Wiki, item_id: int, *, status: str = "recorded") -> l
             page.meta["knowledge_status"] = status
             wiki.save_page(page)
             updated.append(page.slug)
-    wiki.rebuild_index()
+    rebuild_derived(wiki)
     return updated
 
 
@@ -140,7 +147,8 @@ def item_payload(
     }
 
 
-def related_pages(wiki: Wiki, payload: dict, s: FilterSettings) -> list[Page]:
+def literal_pages(wiki: Wiki, payload: dict, s: FilterSettings) -> list[Page]:
+    """名字字面出现在材料中的页面（检索的「字面提及」来源）。"""
     text = " ".join(
         [
             payload["title"],
@@ -154,13 +162,42 @@ def related_pages(wiki: Wiki, payload: dict, s: FilterSettings) -> list[Page]:
     return wiki.mentioned_in(text, s.wiki.related_pages)
 
 
+def related_search(
+    wiki: Wiki, payload: dict, s: FilterSettings, terms: list[str],
+    literal: list[Page] | None = None,
+) -> search.SearchResult:
+    """字面提及 + 库内检索 + 主题/有依据链接扩展，合计受 wiki.related_pages 约束。"""
+    if literal is None:
+        literal = literal_pages(wiki, payload, s)
+    return search.search(wiki, terms, s.wiki.related_pages, literal=literal)
+
+
+def related_pages(
+    wiki: Wiki, payload: dict, s: FilterSettings, terms: list[str] | None = None
+) -> list[Page]:
+    return [hit.page for hit in related_search(wiki, payload, s, terms or []).hits]
+
+
 _MARKDOWN_HEADING = re.compile(r"(?m)^ {0,3}(#{1,6})[ \t]+(.+)$")
 _PRIVATE_HEADINGS = {
     "个人笔记", "学习笔记", "个人学习记录", "外部讨论", "讨论引用", "personal notes", "人工关系",
 }
 
 
+# 关系陈述类小节（任意层级、不论人写还是机器写）：内容是对页面关联的说明，不能当作新关联的
+# 证据（ADR 0037 修订）。「关联依据」「机器关联」是带理由的边（REASON_HEADINGS），单篇整理写出的
+# 同名小节改名为「相关页面」；「人工关系」「人工关联」是用户的关系决定。复核正文、引文核对与
+# 证据桥接的提及片段都排除这些小节。
+RELATION_SECTIONS = frozenset({*REASON_HEADINGS, "相关页面", "人工关系", "人工关联"})
+
+
 def _without_private_sections(body: str) -> str:
+    return without_sections(body, _PRIVATE_HEADINGS)
+
+
+def without_sections(body: str, headings) -> str:
+    """去掉标题（任意层级）在 headings 中的小节及其下级小节。"""
+    names = {name.casefold() for name in headings}
     pieces = []
     private_level, start = None, 0
     for heading in _MARKDOWN_HEADING.finditer(body):
@@ -169,7 +206,7 @@ def _without_private_sections(body: str) -> str:
             if level > private_level:
                 continue
             private_level, start = None, heading.start()
-        if heading[2].strip().rstrip("#").strip().casefold() in _PRIVATE_HEADINGS:
+        if heading[2].strip().rstrip("#").strip().casefold() in names:
             pieces.append(body[start:heading.start()])
             private_level = level
     if private_level is None:
@@ -177,8 +214,57 @@ def _without_private_sections(body: str) -> str:
     return "".join(pieces)
 
 
+def _related_entry(
+    p: Page, s: FilterSettings, include_notes: bool, hit: related_mod.Selected | None = None
+) -> dict:
+    entry = {
+        "slug": p.slug,
+        "type": p.type,
+        "title": p.title,
+        "aliases": p.aliases,
+        "material_sync_status": p.material_sync_status,
+        "source_warning": (
+            "来源已变化，机器内容待复核" if p.material_sync_status == "review" else None
+        ),
+        "excerpt": (p.body if include_notes else _without_private_sections(p.body))[
+            :s.wiki.related_page_chars
+        ],
+    }
+    if hit is not None:
+        entry.update(
+            summary=str(p.meta.get("summary") or ""), match=hit.sources, snippet=hit.snippet,
+            relevance=hit.reason,
+        )
+    return entry
+
+
+def _search_reserve(
+    wiki: Wiki, literal: list[Page], s: FilterSettings, include_notes: bool
+) -> int:
+    """预检时检索尚未进行：为 literal 之外的空位按最大的候选页条目预留 UTF-8 字节。"""
+    slots = max(0, s.wiki.related_pages - len(literal))
+    if not slots:
+        return 0
+    taken = {page.slug for page in literal}
+    # 判定理由是模型输出，按 cheap 输出上限折成字符保守估计。
+    hit = related_mod.Selected(
+        None, list(search.SOURCES), None, "…" * (search.SNIPPET_CHARS + 2),
+        "…" * s.llm.max_tokens["cheap"],
+    )
+    sizes = sorted(
+        (
+            len(json.dumps(_related_entry(p, s, include_notes, hit), ensure_ascii=False)
+                .encode("utf-8"))
+            for p in wiki.pages.values() if p.is_visible and p.slug not in taken
+        ),
+        reverse=True,
+    )
+    return sum(sizes[:slots]) + _CONTEXT_RESERVE_CHARS * 4
+
+
 def ingest_messages(
-    wiki: Wiki, payload: dict, related: list[Page], s: FilterSettings, *, include_notes: bool = True
+    wiki: Wiki, payload: dict, related: list[Page], s: FilterSettings, *,
+    include_notes: bool = True, selection: related_mod.Selection | None = None,
 ) -> list[dict]:
     system = (PROMPTS_DIR / "wiki_ingest.md").read_text(encoding="utf-8")
     related = [page for page in related if page.is_visible]
@@ -186,22 +272,8 @@ def ingest_messages(
         f"- [[{page.slug}|{page.title}]] — {page.meta.get('summary') or ''}"
         for page in sorted(wiki.pages.values(), key=lambda page: page.slug) if page.is_visible
     )[:s.wiki.index_max_chars]
-    pages = [
-        {
-            "slug": p.slug,
-            "type": p.type,
-            "title": p.title,
-            "aliases": p.aliases,
-            "material_sync_status": p.material_sync_status,
-            "source_warning": (
-                "来源已变化，机器内容待复核" if p.material_sync_status == "review" else None
-            ),
-            "excerpt": (p.body if include_notes else _without_private_sections(p.body))[
-                :s.wiki.related_page_chars
-            ],
-        }
-        for p in related
-    ]
+    hits = {hit.page.slug: hit for hit in selection.pages} if selection is not None else {}
+    pages = [_related_entry(p, s, include_notes, hits.get(p.slug)) for p in related]
     relevant = list(related)
     material = wiki.material_page(payload["id"])
     if material is not None and material.is_visible:
@@ -252,6 +324,12 @@ def estimate_ingest_cost(
     return full_price(usage, s.pricing) * max(1.0, s.pricing_schedule.off_peak_multiplier)
 
 
+_REASON_HEADING = re.compile(
+    r"(?m)^( {0,3}#{1,6})[ \t]+(?:" + "|".join(sorted(REASON_HEADINGS)) + r")[ \t#]*$"
+)
+TOPICS_DEFERRED = "主题归属由批次维护处理（sb wiki organize --batch），单篇整理不写入"
+
+
 def _append_machine(
     page: Page, item_id: int, text: str, *, wiki: Wiki
 ) -> None:
@@ -267,6 +345,9 @@ def _append_machine(
     if not text:
         return
     text = re.sub(r"(?m)^#{1,2} ", "### ", text)
+    # 带理由的关联边（「关联依据」「机器关联」小节）由批次维护写入（ADR 0035）；单篇整理
+    # 写出的同名小节改名为「相关页面」，其中的 wikilink 仍是正文记录，不成为带理由的边。
+    text = _REASON_HEADING.sub(r"\1 相关页面", text)
     material = wiki.material_page(item_id)
     warning = (
         "> 仅依据用户学习记录；原文缺失，不代表原文结论。\n\n"
@@ -334,6 +415,13 @@ def apply_plan(
         "user_notes_only" if completeness == "missing" and notes.strip() else "material"
     )
     touched: dict[str, Page] = {material_slug: material}
+    classified: dict[str, Page] = {}
+
+    def assign_topics(page: Page, names: list[str], label: str) -> bool:
+        """主题归属交给批次维护（ADR 0035）：模型仍给出时只记录，不写入。"""
+        if names:
+            result.rejected.append(f"{label}：{TOPICS_DEFERRED}")
+        return False
 
     def add_source(page: Page) -> None:
         sources = list(page.meta.get("sources") or [])
@@ -387,6 +475,7 @@ def apply_plan(
             if op.type == "material" and not existing.meta.get("summary"):
                 existing.meta["summary"] = op.summary.strip()
             mark_updated(existing)
+            assign_topics(existing, op.topics, f"create {op.slug!r}")
             continue
         meta = new_meta(
             op.title,
@@ -402,6 +491,7 @@ def apply_plan(
         wiki.pages[slug] = page
         result.created.append(slug)
         mark_updated(page)
+        assign_topics(page, op.topics, f"create {op.slug!r}")
 
     for op in plan.updates:
         page = wiki.find(op.slug)
@@ -412,6 +502,13 @@ def apply_plan(
             continue
         if page.is_trashed:
             result.rejected.append(f"update {op.slug!r}：知识页已回收")
+            continue
+        if page.type == "topic":
+            # 主题页由人工维护（ADR 0033）；模型暂不能修改主题页。
+            result.rejected.append(f"update {op.slug!r}：主题页暂不接受模型修改")
+            continue
+        if op.action == "set_topics":
+            result.rejected.append(f"update {op.slug!r}（set_topics）：{TOPICS_DEFERRED}")
             continue
         problem = _apply_update(wiki, page, op, row["id"])
         if problem:
@@ -461,6 +558,11 @@ def apply_plan(
                 mark_updated(page)
     for page in touched.values():
         wiki.save_page(page)
+    for slug, page in classified.items():
+        if slug not in touched:
+            wiki.save_page(page)
+            if slug not in result.updated:
+                result.updated.append(slug)
     blocks = re.compile(
         rf"<!-- wiki-ingest:start (material-{row['id']}:[0-9a-f]{{20}}) -->\n"
         rf"<!-- \1 -->\n\n(.*?)\n\n<!-- wiki-ingest:end \1 -->",
@@ -469,27 +571,36 @@ def apply_plan(
     result.changes = {
         "summary": plan.summary.strip()[:500], "pages": [
             {"slug": slug, "action": action, "excerpt": " ".join(
-                match[2] for match in blocks.finditer(touched[slug].body)
+                match[2] for match in blocks.finditer((touched.get(slug) or classified[slug]).body)
                 if f"<!-- {match[1]} -->" not in original_bodies.get(slug, "")
             )[:320]}
             for action, slugs in (("created", result.created), ("updated", result.updated))
             for slug in slugs
         ],
     }
-    wiki.rebuild_index()
+    rebuild_derived(wiki)
     lines = [f"新建 [[{s}]]" for s in result.created] + [f"更新 [[{s}]]" for s in result.updated]
     lines += [f"拒绝：{r}" for r in result.rejected]
     wiki.append_log(today, "ingest", row["title"], lines or ["无改动"])
     return result
 
 
-def _add_machine_links(wiki: Wiki, page: Page, names: list[str]) -> None:
-    links = [
-        name if name.startswith("[[") and name.endswith("]]") else f"[[{name}]]"
-        for name in names
-    ]
-    allowed = [filter_machine_links(wiki, page, link) for link in links]
-    page.body = add_list_items(page.body, "机器关联", [link for link in allowed if "[[" in link])
+def _add_machine_links(
+    wiki: Wiki, page: Page, names: list[str], reasons: list[str] | None = None,
+) -> None:
+    """追加到「机器关联」；有理由时写成 `[[目标|标题]]：理由`，供图谱解析关联依据。"""
+    items = []
+    for index, name in enumerate(names):
+        link = name if name.startswith("[[") and name.endswith("]]") else f"[[{name}]]"
+        reason = " ".join((reasons[index] if reasons else "").split())
+        if reason and "|" not in link:
+            target = wiki.find(link, source=page)
+            if target is not None:
+                link = f"{link[:-2]}|{link_label(target.title)}]]"
+        allowed = filter_machine_links(wiki, page, link)
+        if "[[" in allowed:
+            items.append(f"{allowed}：{reason}" if reason else allowed)
+    page.body = add_list_items(page.body, "机器关联", items)
 
 
 def _apply_update(wiki: Wiki, page: Page, op: PageUpdate, item_id: int) -> str | None:
@@ -501,10 +612,16 @@ def _apply_update(wiki: Wiki, page: Page, op: PageUpdate, item_id: int) -> str |
         # 模型的 replace 只是追加建议，不能替换用户或已生成的任何文字。
         _append_machine(page, item_id, f"### {op.section.strip()}\n\n{op.text}", wiki=wiki)
     elif op.action == "add_links":
-        links = list(dict.fromkeys(link.strip() for link in op.links if link.strip()))
-        if not links:
+        pairs = dict(zip(
+            (link.strip() for link in op.links),
+            op.reasons or [""] * len(op.links),
+            strict=True,
+        ))
+        pairs.pop("", None)
+        if not pairs:
             return "没有有效的链接"
-        _add_machine_links(wiki, page, links)
+        # 理由不写入：带理由的关联边由批次维护负责（ADR 0035），这里只记录链接。
+        _add_machine_links(wiki, page, list(pairs))
     else:
         new = [a for a in op.aliases if a and a not in page.aliases]
         if not new:
@@ -581,7 +698,11 @@ def ingest_item(
             error.stage = "WIKI_MAP"
             raise error
     wiki.reload_pages()
-    related = related_pages(wiki, payload, s)
+    literal = literal_pages(wiki, payload, s)
+    # 库里没有可见页面时没有可检索的对象，不发起检索词调用。
+    searchable = s.wiki.related_pages > 0 and any(p.is_visible for p in wiki.pages.values())
+    brief = related_mod.material_item(payload)
+    query_messages = related_mod.terms_messages(brief) if searchable else None
     map_inputs = []
     if chunks:
         payload["text"] = ""
@@ -597,12 +718,23 @@ def ingest_item(
                 "只输出 ChunkNotes JSON，不要把提要声称为完整原文。"
             )
             map_inputs.append(messages)
-    messages = ingest_messages(wiki, payload, related, s, include_notes=include_notes is not False)
+    keep_notes = include_notes is not False
+    messages = ingest_messages(wiki, payload, literal, s, include_notes=keep_notes)
     # JSON 字符的最坏转义为六字节；每段另留段号和分隔符空间，绝不按原文长度猜提要长度。
     notes_bytes = len(chunks) * (MAX_MAP_NOTES_CHARS + 64) * 6
     estimate = estimate_ingest_cost(
-        messages, backend.model_name("strong"), s, extra_input_bytes=notes_bytes
+        messages, backend.model_name("strong"), s,
+        extra_input_bytes=notes_bytes + _search_reserve(wiki, literal, s, keep_notes),
     )
+    if query_messages is not None:
+        estimate += estimate_ingest_cost(
+            query_messages, backend.model_name("cheap"), s, tier="cheap"
+        )
+        # 至多一次判定调用，送判候选不超过字符预算（UTF-8 每字符至多 4 字节）。
+        estimate += estimate_ingest_cost(
+            related_mod.judge_messages(brief, []), backend.model_name("cheap"), s,
+            tier="cheap", extra_input_bytes=s.wiki.related_judge_chars * 4,
+        )
     for map_input in map_inputs:
         estimate += estimate_ingest_cost(
             map_input, backend.model_name("cheap"), s, tier="cheap"
@@ -623,6 +755,18 @@ def ingest_item(
             on_usage(stage, usage)
         return response, usage
 
+    selection = related_mod.Selection(terms=[])
+    if query_messages is not None:
+        query, _ = complete(query_messages, SearchTerms, "cheap", related_mod.STAGE_TERMS)
+        selection = related_mod.select(
+            wiki, s, query.terms, literal,
+            lambda candidates: complete(
+                related_mod.judge_messages(brief, candidates), RelatedVerdicts, "cheap",
+                related_mod.STAGE_JUDGE,
+            )[0],
+            material_text=f"{content}\n{learning_notes}",
+        )
+    related = [hit.page for hit in selection.pages]
     if chunks:
         notes = []
         for map_input in map_inputs:
@@ -633,9 +777,9 @@ def ingest_item(
                 raise error
             notes.append(note)
         payload["text"] = notes_text(notes)
-        messages = ingest_messages(
-            wiki, payload, related, s, include_notes=include_notes is not False
-        )
+    messages = ingest_messages(
+        wiki, payload, related, s, include_notes=keep_notes, selection=selection
+    )
     plan, usage = complete(messages, WikiPlan, "strong", "WIKI")
     if db.is_trashed(conn, row["id"]):
         error = LLMError("整理期间材料已回收，未写入知识页；请恢复后重新整理")
@@ -658,6 +802,7 @@ def ingest_item(
     )
     result.usage = usage
     result.calls = calls
+    result.related = selection.as_dict()
     db.record_ingest(
         conn, row["id"], result.created + result.updated, datetime.now(UTC),
         changes=result.changes,

@@ -19,8 +19,17 @@ from secondbrain.llm.schemas import (
     L1Response,
     L2Response,
     LintFindings,
+    OrganizeAssignments,
+    OrganizeDuplicates,
+    OrganizeEvidenceVerdicts,
+    OrganizeMembershipVerdicts,
+    OrganizePlan,
+    OrganizeReviewVerdicts,
+    OrganizeTopicLinks,
     PrereqExplanations,
     ProfileProposal,
+    RelatedVerdicts,
+    SearchTerms,
     SourceProfile,
     WikiPlan,
 )
@@ -151,12 +160,30 @@ class FakeBackend:
             }
         elif schema is ChunkNotes:
             obj = _chunk_notes(payload)
+        elif schema is SearchTerms:
+            obj = _search_terms(payload)
+        elif schema is RelatedVerdicts:
+            obj = _related_verdicts(payload)
         elif schema is ProfileProposal:
             obj = _profile_proposal(payload)
         elif schema is SourceProfile:
             obj = _source_profile(payload)
         elif schema is WikiPlan:
             obj = _wiki_plan(payload)
+        elif schema is OrganizePlan:
+            obj = _organize_plan(payload)
+        elif schema is OrganizeAssignments:
+            obj = _organize_assign(payload)
+        elif schema is OrganizeMembershipVerdicts:
+            obj = _organize_membership(payload)
+        elif schema is OrganizeTopicLinks:
+            obj = _organize_topic_links(payload)
+        elif schema is OrganizeDuplicates:
+            obj = _organize_duplicates(payload)
+        elif schema is OrganizeEvidenceVerdicts:
+            obj = _organize_evidence(payload)
+        elif schema is OrganizeReviewVerdicts:
+            obj = _organize_review(payload)
         elif schema is LintFindings:
             obj = {"issues": []}
         elif schema is DeepSummary:
@@ -273,6 +300,22 @@ def _chunk_notes(payload: dict) -> dict:
     return {"summary": f"（fake）第 {payload.get('part', '?')} 段", "points": points}
 
 
+def _search_terms(payload: dict) -> dict:
+    """确定性检索词：标题、摘要与开头中的英文词（≥3 字符）和连续汉字，按出现顺序去重。"""
+    item = payload["item"]
+    text = " ".join(str(item.get(key) or "") for key in ("title", "summary", "opening"))
+    words = re.findall(r"[A-Za-z][A-Za-z0-9+-]{2,}|[\u4e00-\u9fff]{2,}", text)
+    return {"terms": list(dict.fromkeys(words))}
+
+
+def _related_verdicts(payload: dict) -> dict:
+    """确定性判定：候选全部判为相关（需要判否的测试自行替换本函数）。"""
+    return {"verdicts": [
+        {"id": c["id"], "related": True, "reason": "（fake）检索命中"}
+        for c in payload.get("candidates", [])
+    ]}
+
+
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60].strip("-") or "item"
 
@@ -313,7 +356,7 @@ def _wiki_plan(payload: dict) -> dict:
     points = [point for point in points if point]
     body = "## 材料陈述\n\n" + "\n".join(f"- {point}" for point in points)
     if concepts:
-        body += "\n\n## 关联依据\n\n" + "\n".join(
+        body += "\n\n## 相关页面\n\n" + "\n".join(
             f"- [[{concept}]]：材料中出现该概念。" for concept in concepts
         )
     creates = [
@@ -328,7 +371,10 @@ def _wiki_plan(payload: dict) -> dict:
     updates = []
     for concept, name in zip(concepts, names, strict=True):
         if concept in existing or f"[[{concept}]]" in index:
-            updates.append({"slug": concept, "action": "add_links", "links": [material]})
+            updates.append({
+                "slug": concept, "action": "add_links", "links": [material],
+                "reasons": [f"（fake）材料讨论了 {name}"],
+            })
         else:
             creates.append(
                 {
@@ -337,7 +383,7 @@ def _wiki_plan(payload: dict) -> dict:
                     "title": name,
                     "summary": f"（fake）{name}",
                     "body": f"## 材料陈述\n\n（fake）材料提到 {name}。"
-                    f"\n\n## 关联依据\n\n- [[{material}]]：提供该概念的材料出处。",
+                    f"\n\n## 相关页面\n\n- [[{material}]]：提供该概念的材料出处。",
                 }
             )
     return {
@@ -345,6 +391,139 @@ def _wiki_plan(payload: dict) -> dict:
         "creates": creates,
         "updates": updates,
     }
+
+
+def _words(text: str) -> set[str]:
+    return {word for word in re.split(r"\W+", text.casefold()) if len(word) >= 3}
+
+
+def _organize_assign(payload: dict) -> dict:
+    """确定性批次归属：页面标题与主题标题或某个成员标题有共同词（至少 3 个字符）即归入。"""
+    assignments = []
+    for page in payload.get("pages") or []:
+        words = _words(page["title"])
+        topics = [
+            topic["slug"] for topic in payload.get("topics") or []
+            if words & _words(" ".join([topic["title"], *topic.get("members", [])]))
+        ]
+        assignments.append({"page": page["slug"], "topics": topics,
+                            "reason": "（fake）标题与主题成员有共同词" if topics else "（fake）无"})
+    return {"assignments": assignments}
+
+
+def _organize_plan(payload: dict) -> dict:
+    """确定性主题划分：按类别分组归入主题（优先复用已有主题）；同名页面列为疑似重复（不被采用）。
+
+    批次维护的新主题建议（输入为 unassigned）：同类别至少 2 页时各建一个新主题。"""
+    if "unassigned" in payload:
+        payload = {"pages": payload["unassigned"]}
+    pages = payload.get("pages") or []
+    existing = [topic["slug"] for topic in payload.get("topics") or []]
+    groups: dict[str, list[dict]] = {}
+    for page in pages:
+        groups.setdefault(page["kind"], []).append(page)
+    topics = []
+    for index, kind in enumerate(sorted(groups)):
+        members = groups[kind]
+        if len(members) < 2:
+            continue
+        if index < len(existing):
+            slug = existing[index]
+            members = [page for page in members if slug not in page.get("topics", [])]
+            if members:
+                topics.append({"slug": slug, "members": [page["slug"] for page in members]})
+        else:
+            topics.append({
+                "slug": f"fake-{kind}-topic", "title": f"（fake）{kind} 主题",
+                "summary": f"（fake）所有 {kind} 页面",
+                "members": [page["slug"] for page in members],
+            })
+    by_title: dict[str, list[str]] = {}
+    for page in pages:
+        by_title.setdefault(page["title"].casefold(), []).append(page["slug"])
+    merges = [
+        {"keep": slugs[0], "duplicates": slugs[1:], "reason": "（fake）标题相同"}
+        for slugs in by_title.values() if len(slugs) > 1
+    ]
+    return {
+        "summary": f"（fake）{len(topics)} 个主题",
+        "topics": topics, "merges": merges,
+    }
+
+
+def _organize_topic_links(payload: dict) -> dict:
+    """确定性主题内链接：同类别、尚未相连的成员按 slug 顺序相邻两两连一条。"""
+    linked = {frozenset(pair) for pair in payload.get("links") or []}
+    groups: dict[str, list[str]] = {}
+    for member in sorted(payload["members"], key=lambda member: member["slug"]):
+        groups.setdefault(member["kind"], []).append(member["slug"])
+    focus = set(payload["focus"]) if "focus" in payload else None
+    links = []
+    for slugs in groups.values():
+        for source, target in zip(slugs, slugs[1:], strict=False):
+            if focus is not None and not {source, target} & focus:
+                continue
+            if frozenset((source, target)) not in linked:
+                links.append({"source": source, "target": target,
+                              "reason": "（fake）同一主题内的同类页面"})
+    return {"links": links}
+
+
+def _organize_membership(payload: dict) -> dict:
+    """确定性双主题归属判定：全部判为成立。"""
+    return {"verdicts": [
+        {"id": c["id"], "member": True, "reason": "（fake）与该主题多个成员有证据关联"}
+        for c in payload["candidates"]
+    ]}
+
+
+def _organize_duplicates(payload: dict) -> dict:
+    """确定性重复判定：标题去括号、大小写后相同，或一方别名等于另一方标题，判为重复。"""
+    def names(side: dict) -> set[str]:
+        return {re.sub(r"[（(].*?[）)]|\W", "", name).casefold()
+                for name in [side["title"], *side.get("aliases", [])]}
+
+    verdicts = []
+    for candidate in payload["candidates"]:
+        same = bool(names(candidate["a"]) & names(candidate["b"]))
+        verdicts.append({
+            "id": candidate["id"], "duplicate": same, "keep": candidate["a"]["slug"],
+            "reason": "（fake）名称相同" if same else "（fake）名称不同",
+        })
+    return {"verdicts": verdicts}
+
+
+def _organize_evidence(payload: dict) -> dict:
+    """确定性证据判定：含提及证据的候选判为值得链接，仅共同来源的判为不链接。"""
+    verdicts = []
+    for candidate in payload["candidates"]:
+        kinds = {item["type"] for item in candidate["evidence"]}
+        link = bool(kinds & {"mention", "mutual_mention", "search"})
+        verdicts.append({
+            "id": candidate["id"], "link": link,
+            "reason": "（fake）正文提及对方" if link else "（fake）只有共同来源",
+        })
+    return {"verdicts": verdicts}
+
+
+def _organize_review(payload: dict) -> dict:
+    """确定性独立复核：断言涉及的页面中第一个有正文的页面支持断言，引文取其正文第一行
+    （逐字取自输入）；涉及的页面都没有正文时判为不支持。"""
+    pages = payload.get("pages") or {}
+    verdicts = []
+    for claim in payload["claims"]:
+        quote = ""
+        for slug in claim["pages"]:
+            lines = [line.strip() for line in (pages.get(slug) or {}).get("text", "").splitlines()
+                     if line.strip()]
+            if lines:
+                quote = lines[0]
+                break
+        verdicts.append({
+            "id": claim["id"], "supported": bool(quote), "quote": quote,
+            "reason": "（fake）正文第一行" if quote else "（fake）正文为空，无法判断",
+        })
+    return {"verdicts": verdicts}
 
 
 def _source_profile(payload: dict) -> dict:

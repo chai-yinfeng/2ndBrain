@@ -223,6 +223,24 @@ def test_registered_pending_materials_compile_in_background(env):
     conn.close()
 
 
+def test_batch_compile_triggers_auto_maintenance_inside_the_same_lock(env, monkeypatch):
+    from secondbrain.wiki import auto_organize
+
+    calls = []
+
+    def after(echo, **options):
+        calls.append({**options, "locked_now": ops.is_running()})
+
+    monkeypatch.setattr(auto_organize, "after_ingest", after)
+    item = _gained_item(1, "PagedAttention explained")
+    client = TestClient(create_app())
+    preview = client.post("/tasks/wiki_ingest", data={"item_ids": item})
+    token = re.search(r'name="token" value="([^"]+)"', preview.text).group(1)
+    client.post("/tasks/wiki_ingest", data={"token": token, "confirm": "yes"})
+    wait(client.app.state.tasks.get("wiki_ingest"))
+    assert calls == [{"locked": True, "locked_now": True}]
+
+
 # ---------- /ops ----------
 
 

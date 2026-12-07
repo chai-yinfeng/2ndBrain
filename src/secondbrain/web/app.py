@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlencode, urlsplit
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -33,9 +33,9 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from pydantic import ValidationError
 
-from secondbrain import __version__, config, db, ops, schedule, sources_file
+from secondbrain import __version__, config, db, ops, run_alert, schedule, sources_file
 from secondbrain.extract.transcript import key_point_link
-from secondbrain.llm.base import LLMError, Usage, make_backend
+from secondbrain.llm.base import LLMError, Usage
 from secondbrain.llm.chatgpt_auth import Accounts, Login
 from secondbrain.llm.usage import full_price, is_peak, record_call, summarize
 from secondbrain.models import FetchSettings, FilterSettings, SourceConfig
@@ -56,12 +56,14 @@ from secondbrain.sources.homepage import safe_url, source_homepage
 from secondbrain.web import filters
 from secondbrain.web.render import render_markdown
 from secondbrain.web.tasks import Task, TaskRegistry, TaskRunning
+from secondbrain.wiki.atlas import build_atlas, grouped_connections, topic_matrix
 from secondbrain.wiki.classification import classify_material, migrate_machine_blocks
 from secondbrain.wiki.graph import build_graph, page_connections
 from secondbrain.wiki.ingest import pending_items
 from secondbrain.wiki.lint import lint, report_sections
 from secondbrain.wiki.management import KIND_TITLES, manage_pages, removal_impact, set_kind
-from secondbrain.wiki.store import Page, Wiki, WikiError, open_wiki
+from secondbrain.wiki.store import TYPE_TITLES, Page, Wiki, WikiError, open_wiki
+from secondbrain.wiki.topics import sync_topic_members, topic_members, unread_related
 
 WEB_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = WEB_DIR / "templates"
@@ -133,13 +135,15 @@ templates.env.globals.update(
     feedback_kinds=db.FEEDBACK_KINDS,
     feedback_hints=db.FEEDBACK_HINTS,
     feedback_groups=(("读之前", db.BEFORE_READ_KINDS), ("读完后", db.AFTER_READ_KINDS)),
-    knowledge_kinds=KIND_TITLES,
+    knowledge_kinds=TYPE_TITLES,
+    selectable_kinds=KIND_TITLES,
     lane_titles=LANE_TITLES,
     version=__version__,
     static_asset=_static_asset,
     wiki_title=_wiki_title,
     task_category=_task_category,
     task_materials=_task_materials,
+    run_alert=run_alert.load,
     task_status_titles={
         "running": "运行中", "waiting": "等待选择", "resolved": "已选择", "not_found": "未找到",
         "done": "完成", "partial": "部分完成", "failed": "失败", "interrupted": "已中断",
@@ -195,6 +199,8 @@ def related_prerequisites(
 
 
 def _page_kind(page, conn: sqlite3.Connection) -> str:
+    if page.type == "topic":
+        return "topic"
     override = page.meta.get("knowledge_kind") or page.meta.get("material_kind")
     if override in KIND_TITLES:
         return override
@@ -269,11 +275,37 @@ def _visible_changes(wiki: Wiki, changes: dict) -> list[dict]:
     return pages
 
 
-def _topic_pages(wiki: Wiki) -> Iterator[Page]:
+def _knowledge_pages(wiki: Wiki) -> Iterator[Page]:
     return (
         page for page in wiki.pages.values()
         if page.is_visible and page.kind in {"concept", "entity"}
     )
+
+
+def _reading_states(conn: sqlite3.Connection) -> dict[int, str]:
+    return dict(conn.execute("SELECT id, reading_state FROM items"))
+
+
+def _unread_related(wiki: Wiki, conn: sqlite3.Connection, rows) -> dict[int, dict]:
+    """未读且还没有可见材料页的材料：标题 + 摘要与已有知识的名称匹配（不调用模型）。"""
+    ids = [row["id"] for row in rows if row["reading_state"] == "unread"]
+    summaries = dict(conn.execute(
+        f"SELECT id, summary FROM items WHERE id IN ({','.join('?' * len(ids))})", ids
+    )) if ids else {}
+    result = {}
+    for row in rows:
+        if row["id"] not in summaries:
+            continue
+        try:
+            page = wiki.material_page(row["id"])
+        except WikiError:
+            page = None
+        if page is not None and page.is_visible:
+            continue
+        related = unread_related(wiki, row["title"], summaries[row["id"]])
+        if related["pages"]:
+            result[row["id"]] = related
+    return result
 
 
 def _material_destinations(
@@ -293,7 +325,7 @@ def _material_destinations(
 
 def _review_material_groups(wiki: Wiki, rows: list[sqlite3.Row]) -> dict[date, list[dict]]:
     references = {row["id"]: [] for row in rows}
-    for page in sorted(_topic_pages(wiki), key=lambda page: page.title.casefold()):
+    for page in sorted(_knowledge_pages(wiki), key=lambda page: page.title.casefold()):
         for item_id in set(page.meta.get("sources") or []) & references.keys():
             references[item_id].append(page)
     groups: dict[date, list[dict]] = {}
@@ -315,7 +347,7 @@ def _review_material_groups(wiki: Wiki, rows: list[sqlite3.Row]) -> dict[date, l
 
 def _related_materials(wiki: Wiki, conn: sqlite3.Connection, item_id: int) -> list[dict]:
     shared: dict[int, list[Page]] = {}
-    for page in sorted(_topic_pages(wiki), key=lambda page: page.title.casefold()):
+    for page in sorted(_knowledge_pages(wiki), key=lambda page: page.title.casefold()):
         sources = set(page.meta.get("sources") or [])
         if item_id in sources:
             for other in sources - {item_id}:
@@ -347,7 +379,7 @@ def _review_excerpt(markdown: str) -> str:
 def _review_topic_changes(wiki: Wiki, start: date, end: date) -> dict[date, list[dict]]:
     since = datetime.combine(start, datetime.min.time())
     until = datetime.combine(end, datetime.min.time())
-    topics = {page.slug: page for page in _topic_pages(wiki)}
+    topics = {page.slug: page for page in _knowledge_pages(wiki)}
     grouped: dict[date, dict[str, dict]] = {}
     used_topics: set[str] = set()
     with _conn() as conn:
@@ -511,9 +543,14 @@ def _setting_context() -> dict:
         "key_in_dotenv": key in config.parse_env_file(config.env_file()),
         "shell_override": source == "环境变量",
         "backend": backend,
-        "backend_setting": (settings.get("llm") or {}).get("backend") or config.DEFAULT_LLM_BACKEND,
+        "backend_setting": config.configured_llm_backend(settings),
         "env_backend": os.environ.get("SB_LLM_BACKEND"),
-        "backends": config.KNOWN_LLM_BACKENDS,
+        # ChatGPT 套餐在「ChatGPT 套餐」区连接账号、选模型后启用；这里只在已启用时列出，
+        # 避免保存模型时把后端悄悄换回 DeepSeek。
+        "backends": tuple(b for b in config.KNOWN_LLM_BACKENDS
+                          if b != config.PLAN_LLM_BACKEND
+                          or config.configured_llm_backend(settings) == b),
+        "api_backend": ops._example_llm().get("backend") or config.DEFAULT_LLM_BACKEND,
         "models": fs.llm.models,
         "choices": sorted(fs.pricing),
         "env_file": config.env_file(),
@@ -664,6 +701,19 @@ def _usage_rows(conn: sqlite3.Connection, since: datetime) -> tuple[list[sqlite3
 # Host 头白名单（防 DNS rebinding，ADR 0017）；`sb serve --host X` 时额外允许 X
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# 会调用 LLM 的入口（ADR 0038 起与知识整理同一后端）：选了 ChatGPT 套餐时与知识整理一样只接受本机
+# 请求（ADR 0036）。知识整理、关联整理、同步与快速记录的入口各自已有同样的检查。
+PLAN_LLM_PATHS = re.compile(
+    r"/(?:tasks/run|run-alert/rerun|summary/\d+|prereq/\d+|deep|profile/propose"
+    r"|sources/[^/]+/analyze|wiki/rewrite/(?:start|continue))"
+)
+
+
+def _plan_selected() -> bool:
+    try:
+        return config.llm_backend(config.load_settings()) == config.PLAN_LLM_BACKEND
+    except (config.ConfigError, OSError, ValueError):
+        return False
 
 
 def _hostname(netloc: str) -> str:
@@ -711,6 +761,11 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         )
         if problem:
             return PlainTextResponse(f"403 Forbidden：{problem}", status_code=403)
+        if (request.method.upper() not in SAFE_METHODS
+                and PLAN_LLM_PATHS.fullmatch(request.url.path)
+                and not chatgpt_local(request) and _plan_selected()):
+            return PlainTextResponse("403 Forbidden：ChatGPT 套餐仅在本机服务中使用",
+                                     status_code=403)
         if request.method.upper() not in SAFE_METHODS:
             target = re.fullmatch(r"/(?:item|reading)/(\d+)(?:/.*)?", request.url.path)
             if target:
@@ -758,7 +813,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             },
         )
         if refresh and task is not None and not task.running and (
-            task.status == "done" or kind == "wiki-sync" or kind.startswith("rewrite-")
+            task.status == "done" or kind in {"wiki-sync", "wiki-organize"}
+            or kind.startswith("rewrite-")
         ):
             response.headers["HX-Refresh"] = "true"
         return response
@@ -1117,7 +1173,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     def ingest_destination() -> tuple[str, FilterSettings, str]:
         config.load_env()
         settings, fs, _ = ops._settings()
-        return ops.wiki_destination(settings, fs)
+        return ops.llm_destination(settings, fs)
 
     async def confirm_ingest(request: Request, item_id: int | None = None):
         form = await request.form()
@@ -1148,8 +1204,13 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                         include_notes=preview["include_notes"], publish=single,
                         force=preview["force"], expected_backend=backend,
                         expected_models=preview["models"],
-                        expected_account=preview["account"],
+                        expected_account=preview["account"], maintenance_hint=single,
                     )
+                    if not single and (result.created or result.updated):
+                        # 批量整理后在同一把锁内接着做批次自动维护（ADR 0037），不留并发空隙。
+                        from secondbrain.wiki.auto_organize import after_ingest
+
+                        after_ingest(task.log, locked=True)
                 return result.__dict__
 
             try:
@@ -1628,16 +1689,19 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     @app.get("/later", response_class=HTMLResponse)
     def later(request: Request) -> HTMLResponse:
         """用户自己维护的稍后清单；信源采集与反馈不会自动填充此列表。"""
+        wiki = _wiki()
         with _conn() as conn:
             rows = db.reading_list_items(conn)
             incomplete = db.incomplete_ids(conn)
+            related = _unread_related(wiki, conn, rows)
         destinations = {
             row["id"]: _material_destinations(row["id"], row["url"], row["resource_path"])
             for row in rows
         }
         return templates.TemplateResponse(
             request, "later.html",
-            {"rows": rows, "incomplete": incomplete, "destinations": destinations},
+            {"rows": rows, "incomplete": incomplete, "destinations": destinations,
+             "related": related},
         )
 
     @app.post("/reading/{item_id}/add")
@@ -1800,7 +1864,10 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             config.load_env()
             backend_name = config.llm_backend(settings)
             try:
-                backend = make_backend(backend_name, fs.llm, os.environ.get("DEEPSEEK_API_KEY"))
+                try:  # 后端与其他 LLM 路径相同（ADR 0038）
+                    backend_name, backend, fs = ops.select_backend(settings, fs)
+                except ops.OpsError as exc:
+                    raise LLMError(str(exc)) from exc
                 text = path.read_text(encoding="utf-8")
                 result = generate_update(backend, text, feedback)
             except LLMError as exc:
@@ -1875,10 +1942,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 settings = config.load_settings()
                 fs = config.pipeline_settings(settings)
                 config.load_env()
-                backend = make_backend(
-                    config.llm_backend(settings), fs.llm, os.environ.get("DEEPSEEK_API_KEY")
-                )
-            except (config.ConfigError, OSError, ValueError, LLMError) as exc:
+                _, backend, fs = ops.select_backend(settings, fs)
+            except (config.ConfigError, OSError, ValueError, LLMError, ops.OpsError) as exc:
                 context["error"] = str(exc)
                 return templates.TemplateResponse(request, "_deep.html", context)
             outcome = deep_one(conn, fs, backend, _profile(), row, datetime.now(UTC))
@@ -2006,10 +2071,31 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             return task_fragment(request, kind, str(exc), refresh)
         return task_fragment(request, kind, refresh=refresh)
 
+    @app.post("/run-alert/rerun")
+    def run_alert_rerun() -> RedirectResponse:
+        """提醒条的“重跑”：与运维页“立即运行”相同的后台任务（run_once 持有 run_lock）；
+        成功完成时 run_once 清除提醒。"""
+        if ops.is_running():
+            raise HTTPException(409, "已有 sb run 在运行（CLI 或定时任务），请稍后再试")
+        title, fn = TASKS["run"]
+        try:
+            tasks.start("run", title, fn)
+        except TaskRunning as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return RedirectResponse("/ops#run", status_code=303)
+
+    @app.post("/run-alert/dismiss")
+    def run_alert_dismiss(request: Request) -> RedirectResponse:
+        run_alert.clear()
+        referer = urlsplit(request.headers.get("referer") or "")
+        back = (referer.path or "/") + (f"?{referer.query}" if referer.query else "")
+        return RedirectResponse(back if back.startswith("/") and not back.startswith("//")
+                                else "/", status_code=303)
+
     @app.get("/tasks/{kind}", response_class=HTMLResponse)
     def task_status(request: Request, kind: str, refresh: str | None = None) -> HTMLResponse:
         known = (
-            kind in TASKS or kind in {"manual_add", "wiki-sync", "wiki_ingest"}
+            kind in TASKS or kind in {"manual_add", "wiki-sync", "wiki_ingest", "wiki-organize"}
             or re.fullmatch(r"(summary|wiki|read)-\d+", kind)
             or (kind.startswith(("paper-", "rewrite-")) and tasks.get(kind) is not None)
             or (
@@ -2100,7 +2186,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "setting": _setting_context(),
                 "chatgpt_available": chatgpt_local(request),
                 "chatgpt_profiles": Accounts().profiles() if chatgpt_local(request) else [],
-                "chatgpt_selected": config.load_settings().get("wiki_backend") == "chatgpt",
+                "chatgpt_selected": config.configured_llm_backend(config.load_settings())
+                == config.PLAN_LLM_BACKEND,
                 "chatgpt_status": request.query_params.get("chatgpt", ""),
                 "sched_checks": _schedule_checks(fs, schedule.DEFAULT_TIME),
                 "default_time": schedule.DEFAULT_TIME,
@@ -2137,12 +2224,19 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                     status = "disconnected" if accounts.disconnect(account) else "local_disconnect"
                     target = f"/ops?chatgpt={status}#chatgpt"
                 elif action in {"use", "default"}:
+                    # 唯一开关是 llm.backend（ADR 0038）；旧键 wiki_backend 一并去掉。
                     settings = config.user_settings()
+                    settings.pop(config.LEGACY_PLAN_KEY, None)
+                    llm = dict(settings.get("llm") or {})
                     if action == "use":
                         accounts.select_model(model)
-                        settings["wiki_backend"] = "chatgpt"
+                        llm["backend"] = config.PLAN_LLM_BACKEND
+                    elif llm.get("backend") == config.PLAN_LLM_BACKEND:
+                        llm.pop("backend")
+                    if llm:
+                        settings["llm"] = llm
                     else:
-                        settings.pop("wiki_backend", None)
+                        settings.pop("llm", None)
                     config.save_user_settings(settings)
                 elif action == "ping":
                     from secondbrain.llm.chatgpt import ChatGPTBackend
@@ -2579,7 +2673,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
         kind = request.query_params.get("kind", "")
         view = request.query_params.get("view", "active")
         manage = request.query_params.get("manage") == "1" or view != "active"
-        if (kind and kind not in KIND_TITLES) or view not in {"active", "trash", "all"}:
+        if (kind and kind not in TYPE_TITLES) or view not in {"active", "trash", "all"}:
             raise HTTPException(400, "未知知识页筛选条件")
         with _conn() as conn:
             read_rows = [row for row in conn.execute(
@@ -2787,6 +2881,8 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             raise HTTPException(422, "请先预览知识变更")
         if ops.is_running():
             raise HTTPException(409, "有其他整理或运行任务，稍后重新预览并同步")
+        if ingest_destination()[0] == "chatgpt" and not chatgpt_local(request):
+            raise HTTPException(403, "ChatGPT 套餐整理仅在本机服务中使用")
         try:
             tasks.start("wiki-sync", "同步材料与知识变更",
                         lambda task: apply_sync(token, task.log))
@@ -2794,6 +2890,165 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
             raise HTTPException(409, str(exc)) from exc
         target = f"/wiki/sync?week={week}" if week else "/wiki/sync"
         return RedirectResponse(target, status_code=303)
+
+    @app.get("/wiki/organize", response_class=HTMLResponse)
+    def wiki_organize_page(request: Request, id: str | None = None,
+                           run_id: str | None = Query(None, alias="run")) -> HTMLResponse:
+        from secondbrain.wiki import organize
+
+        estimate, estimate_error, proposal, stale = None, None, None, False
+        batch_estimate, batch_error = None, None
+        try:
+            estimate = organize.estimate()
+        except organize.OrganizeError as exc:
+            estimate_error = str(exc)
+        try:
+            batch_estimate = organize.estimate(batch=True)
+        except organize.OrganizeError as exc:
+            batch_error = str(exc)
+        try:
+            if id:
+                proposal = organize.get_proposal(id)
+                stale = proposal.get("status") == "proposed" and organize.is_stale(proposal)
+        except organize.OrganizeError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        from secondbrain.wiki import auto_organize
+
+        runs, runs_error, run = [], None, None
+        try:
+            runs = auto_organize.list_runs()
+            if run_id:
+                run = auto_organize.get_run(run_id)
+        except organize.OrganizeError as exc:
+            runs_error = str(exc)
+        return templates.TemplateResponse(request, "wiki_organize.html", {
+            "estimate": estimate, "estimate_error": estimate_error,
+            "batch_estimate": batch_estimate, "batch_error": batch_error,
+            "proposals": organize.list_proposals(), "proposal": proposal, "stale": stale,
+            "task": tasks.get("wiki-organize"), "runs": runs, "runs_error": runs_error,
+            "run": run,
+        })
+
+    @app.post("/wiki/organize/preview")
+    async def wiki_organize_preview(request: Request) -> RedirectResponse:
+        from secondbrain.wiki import organize
+
+        if ops.is_running():
+            raise HTTPException(409, "有其他整理或运行任务，稍后再生成提案")
+        if ingest_destination()[0] == "chatgpt" and not chatgpt_local(request):
+            raise HTTPException(403, "ChatGPT 套餐整理仅在本机服务中使用")
+        form = await request.form()
+        batch = form.get("mode") == "batch"
+        try:
+            samples = int(str(form.get("samples") or organize.default_samples(None, batch)))
+        except ValueError:
+            samples = organize.default_samples(None, batch)
+        samples = max(samples, 1)
+
+        def run(task: Task) -> dict:
+            proposal = organize.preview(task.log, samples, batch=batch)
+            return {"proposal_id": proposal["id"], "cost": proposal.get("cost", 0.0)}
+
+        try:
+            tasks.start("wiki-organize",
+                        "生成批次维护提案" if batch else "生成全库关联整理提案", run)
+        except TaskRunning as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return RedirectResponse("/wiki/organize", status_code=303)
+
+    @app.post("/wiki/organize/auto")
+    async def wiki_organize_auto(request: Request) -> RedirectResponse:
+        """自动关联整理（ADR 0037）：后台任务，与其他整理共用 run_lock。"""
+        from secondbrain.wiki import auto_organize
+
+        if ops.is_running():
+            raise HTTPException(409, "有其他整理或运行任务，稍后再运行自动整理")
+        if ingest_destination()[0] == "chatgpt" and not chatgpt_local(request):
+            raise HTTPException(403, "ChatGPT 套餐整理仅在本机服务中使用")
+        form = await request.form()
+        batch = form.get("mode") == "batch"
+
+        def run(task: Task) -> dict:
+            record = auto_organize.run_auto(task.log, batch=batch)
+            return {"run_id": record["id"], "added": len(record["added"]),
+                    "removed": len(record["removed"])}
+
+        try:
+            tasks.start("wiki-organize", "批次自动维护" if batch else "全库自动重整", run)
+        except TaskRunning as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return RedirectResponse("/wiki/organize#auto", status_code=303)
+
+    @app.post("/wiki/organize/undo")
+    def wiki_organize_undo(run: str = Form(...)) -> RedirectResponse:
+        from secondbrain.wiki import auto_organize, organize
+
+        task = tasks.get("wiki-organize")
+        if task and task.running:
+            raise HTTPException(409, "整理任务进行中，请等待完成后再撤销")
+        try:
+            result = auto_organize.undo(run)
+        except organize.OrganizeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return RedirectResponse("/wiki/organize?" + urlencode({"run": result["id"]}) + "#auto",
+                                status_code=303)
+
+    @app.post("/wiki/organize/block")
+    def wiki_organize_block(entry: int = Form(...), run: str = Form("")) -> RedirectResponse:
+        from secondbrain.wiki import auto_organize, organize
+
+        task = tasks.get("wiki-organize")
+        if task and task.running:
+            raise HTTPException(409, "整理任务进行中，请等待完成后再屏蔽")
+        try:
+            auto_organize.block(entry)
+        except organize.OrganizeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        query = urlencode({"run": run}) if run else ""
+        return RedirectResponse(f"/wiki/organize?{query}#auto", status_code=303)
+
+    @app.post("/wiki/organize/apply")
+    async def wiki_organize_apply(request: Request) -> RedirectResponse:
+        from secondbrain.wiki import organize
+
+        form = await request.form()
+        proposal_id = str(form.get("id") or "")
+        selected = [str(value) for value in form.getlist("items")]
+        if not selected:
+            raise HTTPException(422, "请至少勾选一个主题或链接")
+        task = tasks.get("wiki-organize")
+        if task and task.running:
+            raise HTTPException(409, "提案生成中，请等待完成后再写入")
+        try:
+            organize.apply(proposal_id, selected)
+        except organize.OrganizeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return RedirectResponse(
+            "/wiki/organize?" + urlencode({"id": proposal_id}), status_code=303
+        )
+
+    @app.post("/wiki/organize/dismiss")
+    def wiki_organize_dismiss(id: str = Form(...)) -> RedirectResponse:
+        from secondbrain.wiki import organize
+
+        task = tasks.get("wiki-organize")
+        if task and task.running:
+            raise HTTPException(409, "提案生成中，请等待完成后再驳回")
+        try:
+            organize.dismiss(id)
+        except organize.OrganizeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return RedirectResponse("/wiki/organize?" + urlencode({"id": id}), status_code=303)
+
+    @app.post("/wiki/organize/delete")
+    def wiki_organize_delete(id: str = Form(...)) -> RedirectResponse:
+        from secondbrain.wiki import organize
+
+        try:
+            organize.delete_proposal(id)
+        except organize.OrganizeError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return RedirectResponse("/wiki/organize", status_code=303)
 
     @app.get("/wiki/graph.json")
     def wiki_graph_json(drafts: bool = False, day: date | None = None) -> JSONResponse:
@@ -2812,16 +3067,29 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                     node["review_role"] = "evidence"
         return JSONResponse(graph)
 
+    @app.get("/wiki/map", response_class=HTMLResponse)
+    def wiki_map(request: Request) -> HTMLResponse:
+        wiki = _wiki()
+        with _conn() as conn:
+            atlas = build_atlas(wiki, _reading_states(conn))
+        return templates.TemplateResponse(request, "wiki_map.html", {"atlas": atlas})
+
     @app.get("/wiki/graph", response_class=HTMLResponse)
     def wiki_graph(request: Request, day: date | None = None) -> HTMLResponse:
         wiki = _wiki()
         include_drafts = request.query_params.get("drafts") == "1"
         graph = _graph_data(wiki, include_drafts=include_drafts)
         types = sorted({node["type"] for node in graph["nodes"]})
+        topics = sorted(
+            ((node["id"], node["label"]) for node in graph["nodes"] if node["type"] == "topic"),
+            key=lambda item: item[1].casefold(),
+        )
         return templates.TemplateResponse(
             request, "wiki_graph.html",
             {"count": len(graph["nodes"]), "types": types, "include_drafts": include_drafts,
-             "review_day": day},
+             "review_day": day, "topics": topics,
+             "selected_topic": request.query_params.get("topic", ""),
+             "color_mode": "topic" if request.query_params.get("color") == "topic" else "kind"},
         )
 
     @app.post("/wiki/relation")
@@ -2841,6 +3109,7 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
     @app.post("/wiki/reindex")
     def wiki_reindex() -> RedirectResponse:
         wiki = _wiki()
+        sync_topic_members(wiki)
         wiki.rebuild_index()
         return RedirectResponse("/wiki/graph?reindexed=1", status_code=303)
 
@@ -2878,9 +3147,24 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 session = get_session(sessions[0]["id"])
         except WikiError as exc:
             raise HTTPException(404, str(exc)) from exc
+        graph = build_graph(wiki, include_drafts=not page.is_visible)
+        node = next((node for node in graph["nodes"] if node["id"] == page.slug), None)
+        matrix, pending = None, []
         with _conn() as conn:
             page_kind = _page_kind(page, conn)
             source_links = _source_links(page, conn)
+            if page.type == "topic" and page.is_visible:
+                matrix = topic_matrix(wiki, page, graph)
+                members = {member.slug for member in topic_members(wiki, page)}
+                rows = db.reading_list_items(conn)
+                related = _unread_related(wiki, conn, rows)
+                pending = [
+                    {"row": row, "related": related[row["id"]],
+                     "links": _material_destinations(row["id"], row["url"], row["resource_path"])}
+                    for row in rows
+                    if row["id"] in related
+                    and members & {item["slug"] for item in related[row["id"]]["pages"]}
+                ]
 
         return templates.TemplateResponse(
             request,
@@ -2894,6 +3178,11 @@ def create_app(extra_hosts: tuple[str, ...] = ()) -> FastAPI:
                 "rewrite_session": session, "rewrite_sessions": sessions,
                 "revisions": history(page.slug),
                 "relation_controls": relation_controls(wiki, page),
+                "page_topics": [
+                    wiki.pages[slug] for slug in (node["topics"] if node else [])
+                ],
+                "grouped_connections": grouped_connections(wiki, page, graph),
+                "matrix": matrix, "pending": pending,
             },
         )
 

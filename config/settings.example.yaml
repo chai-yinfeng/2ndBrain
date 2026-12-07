@@ -94,6 +94,7 @@ fetch:
 run:
   fetch_limit: 20                # sb run 内部 fetch 的每源条数
   max_cost_usd: 0.5              # 单次 run 估算费用上限；L2 前预估超出则停止
+  plan_max_calls: 200            # 选 ChatGPT 套餐时单次 run 的调用数上限（不按 token 计价）；达到后停止并提醒
 
 # 分层过滤（M2）。排序分公式见 docs/design.md。
 filter:
@@ -157,6 +158,10 @@ backfill:
 wiki:
   ingest_max_chars: 12000        # 更长的正文逐段提要后整理；不依赖 L2、不静默截尾
   index_max_chars: 8000          # 送入 ingest 的 index.md 上限
-  related_pages: 5               # 送入 ingest 的候选相关页面数
+  related_pages: 12              # 送入 ingest 的候选相关页面数（正文节选仍受下项限制）
   related_page_chars: 2000       # 每个相关页面的截断长度
+  related_judge_chars: 20000     # 相关性判定单次调用的候选字符预算；超出的候选按 rank 不送判并记录数量
   related_max_chars: 2000        # L1 中相关知识内容参考的上限（0 关闭）
+  organize_max_chars: 60000      # 全库关联整理发送的目录字符上限（不含正文）；超出时拒绝，不截断
+  plan_max_calls: 200            # ChatGPT 套餐后端下一次关联整理预览最多发起的调用数（套餐不计价，代替费用上限）；超出部分记入提案未完成
+  auto_organize_after_ingest: true  # 批量整理材料后自动运行一次批次自动关联维护（核对后写入，可撤销）；false 关闭
