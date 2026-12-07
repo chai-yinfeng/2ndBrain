@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}关联整理 · Wiki{% endblock %}
+{% block content %}
+{% set titles = proposal.titles if proposal else {} %}
+{% macro page_name(slug) %}{% if slug in titles %}<a href="/wiki/page/{{ slug|urlencode }}">{{ titles[slug] }}</a>{% else %}<code>{{ slug }}</code>{% endif %}{% endmacro %}
+<header class="page-header">
+  <div><h1>全库关联整理</h1><p class="meta">模型提出主题归属、缺失链接与疑似重复。手动提案勾选确认后写入；自动整理核对通过后直接写入，可撤销。</p></div>
+  <div class="page-actions"><a class="fb" href="/wiki">返回知识库</a></div>
+</header>
+<section class="panel">
+  <h2>生成新提案</h2>
+  <p class="help">分步生成：先划分主题，再逐个主题找主题内链接，再由代码从正文找跨主题的提及与共同来源候选交给模型判定（与另一主题多个成员有通过的关联的页面，再判定是否也归入该主题），最后判定代码找出的疑似重复。主题划分与主题内链接只发送页面目录：标题、类别、别名、一行摘要、来源材料标题、已有链接（主题划分只发数量）与主题归属，以及相关的人工关联决定；证据与双主题归属判定额外发送正文中提及对方的句子片段，重复判定额外发送候选页面的正文开头节选（均已去掉个人笔记）。样本数大于 1 时对同一输入独立生成多份并合并，条目显示支持度，费用按份数累计。主题归属只追加、不移除；建议链接写入「机器关联」并附理由；疑似重复只提示，不合并。人工禁止的关联不会写入。</p>
+  {% if estimate_error %}<p class="refresh">{{ estimate_error }}</p>
+  {% elif estimate %}<p>将发送 {{ estimate.pages }} 个可见页面的目录（约 {{ estimate.chars }} 字符）到 <strong>{{ estimate.backend }}</strong> / {{ estimate.model }}；{% if estimate.billing == 'plan' %}ChatGPT 套餐内，不按 token 计价，{{ estimate.samples }} 份样本合计调用上限 {{ estimate.max_calls }} 次。{% else %}预估上限 ${{ "%.4f"|format(estimate.estimate) }}，单次上限 ${{ estimate.max_cost }}。{% endif %}</p><p class="meta">{{ estimate.note }}</p>{% endif %}
+  <form method="post" action="/wiki/organize/preview" class="toolbar"><label>样本数 <select name="samples"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option></select></label><button class="fb primary" type="submit"{% if estimate_error or (task and task.running) %} disabled{% endif %}>生成提案（分步调用模型）</button></form>
+  <h3>批次维护</h3>
+  <p class="help">只处理上次维护（批次维护或全库重整的写入 / 驳回）之后新增或改动的页面：归入已有主题，为没有合适主题的页面建议新主题，再只在这些页面周围找主题内链接、跨主题证据与疑似重复。</p>
+  {% if batch_error %}<p class="meta">{{ batch_error }}</p>
+  {% elif batch_estimate %}<p>有 {{ batch_estimate.pages }} 页待关联；第一步发送约 {{ batch_estimate.chars }} 字符，{% if batch_estimate.billing == 'plan' %}ChatGPT 套餐内，{{ batch_estimate.samples }} 份样本合计调用上限 {{ batch_estimate.max_calls }} 次。{% else %}预估上限 ${{ "%.4f"|format(batch_estimate.estimate) }}。{% endif %}</p><p class="meta">{{ batch_estimate.note }}</p>{% endif %}
+  <form method="post" action="/wiki/organize/preview" class="toolbar"><input type="hidden" name="mode" value="batch"><label>样本数 <select name="samples"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option></select></label><button class="fb primary" type="submit"{% if batch_error or (task and task.running) %} disabled{% endif %}>生成批次维护提案</button></form>
+  <h3 id="auto">自动整理</h3>
+  <p class="help">不用逐条勾选：多份样本（默认 3 份）都提出的条目，再经独立复核（只给相关页面去掉个人笔记与关系陈述小节的正文与断言）和依据原文核对（代码在正文中逐字查找），全部通过才写入。样本不一致等待定条目不写入，相关页面内容变化或全库自动重整时重新判定。每条写入记录来源；页面改动后会重新复核，依据消失且复核不通过的条目自动撤除。人改过的行按人写的对待，不会被撤除。可整批撤销，或屏蔽单条（设为禁止关联，不再写回）。</p>
+  <div class="toolbar"><form method="post" action="/wiki/organize/auto"><button class="fb primary" type="submit"{% if task and task.running %} disabled{% endif %}>全库自动重整</button></form><form method="post" action="/wiki/organize/auto"><input type="hidden" name="mode" value="batch"><button class="fb" type="submit"{% if batch_error or (task and task.running) %} disabled{% endif %}>批次自动维护</button></form></div>
+  {% with kind='wiki-organize', message=None, refresh_on_done=True %}{% include '_task.html' %}{% endwith %}
+</section>
+<section class="panel">
+  <h2>自动整理变更记录（{{ runs|length }}）</h2>
+  {% if runs_error %}<p class="refresh">{{ runs_error }}</p>{% endif %}
+  {% set kinds = {'auto_full': '全库自动重整', 'auto_batch': '批次自动维护', 'undo': '撤销', 'block': '屏蔽'} %}
+  {% for item in runs %}{% set r = item.record %}<div class="toolbar"><a href="/wiki/organize?run={{ item.id }}#run">{{ (item.created_at or '')[:16]|replace('T', ' ') }}</a><span class="meta">{{ kinds.get(item.kind, item.kind) }} · {{ item.status }} · 新增 {{ (r.added or [])|length }} · 撤除 {{ (r.removed or [])|length }} · 待定 {{ (r.pending or [])|length }} · 拦下 {{ (r.rejected or [])|length }}{% if r.undone_by %} · 已撤销{% endif %}</span>{% if item.kind in ('auto_full', 'auto_batch') and not r.undone_by and item.status == 'done' %}<form method="post" action="/wiki/organize/undo"><input type="hidden" name="run" value="{{ item.id }}"><button class="fb" type="submit">整批撤销</button></form>{% endif %}</div>{% else %}<p class="empty">还没有自动整理的变更记录。</p>{% endfor %}
+</section>
+{% if run %}{% set r = run.record %}{% set status = {} %}{% for e in run.entries %}{% set _ = status.update({e.id: e.status}) %}{% endfor %}
+<section class="panel" id="run">
+  <h2>变更记录 <small class="meta">{{ (run.created_at or '')[:16]|replace('T', ' ') }} · {{ kinds.get(run.kind, run.kind) }}{% if run.backend %} · {{ run.backend }} / {{ run.model }}{% endif %}{% if r.calls is defined %} · {{ r.calls }} 次调用 · {% if r.billing == 'plan' %}套餐内 · 输入 {{ r.prompt_tokens }} / 输出 {{ r.completion_tokens }} tokens{% else %}${{ "%.4f"|format(r.cost) }}{% endif %} · {{ r.seconds }} 秒{% endif %}</small></h2>
+  {% if r.error %}<p class="refresh">失败：{{ r.error }}</p>{% endif %}
+  {% for note in r.notes or [] %}<p class="meta">{{ note }}</p>{% endfor %}
+  {% if r.created_topics %}<p>新建主题：{% for slug in r.created_topics %}<a href="/wiki/page/{{ slug|urlencode }}">{{ slug }}</a>{% if not loop.last %}、{% endif %}{% endfor %}</p>{% endif %}
+  <details open><summary>新增 {{ (r.added or [])|length }}</summary>
+  {% for e in r.added or [] %}<div class="toolbar"><span>#{{ e.entry }} {% if e.kind == 'membership' %}<a href="/wiki/page/{{ e.page|urlencode }}">{{ e.page }}</a> 归入 <a href="/wiki/page/{{ e.target|urlencode }}">{{ e.target }}</a>{% else %}<a href="/wiki/page/{{ e.page|urlencode }}">{{ e.page }}</a> → <a href="/wiki/page/{{ e.target|urlencode }}">{{ e.target }}</a>{% endif %}（{{ e.support }}/{{ r.samples }}）<br><span class="meta">依据《{{ e.quote_page }}》：{{ e.quote }} · {{ status.get(e.entry, '') }}</span></span>{% if status.get(e.entry) == 'active' %}<form method="post" action="/wiki/organize/block"><input type="hidden" name="entry" value="{{ e.entry }}"><input type="hidden" name="run" value="{{ run.id }}"><button class="fb" type="submit">屏蔽</button></form>{% endif %}</div>{% endfor %}
+  </details>
+  {% for key, title in [('removed', '撤除'), ('kept', '复核后保留'), ('human', '按人写的对待'), ('conflicts', '冲突')] %}{% if r[key] %}<details><summary>{{ title }} {{ r[key]|length }}</summary>{% for e in r[key] %}<p class="meta">{% if e.entry %}#{{ e.entry }} {% endif %}{{ e.page or e.slug }}{% if e.target %} → {{ e.target }}{% endif %}：{{ e.reason }}</p>{% endfor %}</details>{% endif %}{% endfor %}
+  {% for key, title in [('rejected', '被核对拦下'), ('pending', '待定')] %}{% if r[key] %}<details><summary>{{ title }} {{ r[key]|length }}（{% for check, rows in r[key]|groupby('check') %}{{ check }} {{ rows|length }}{% if not loop.last %}、{% endif %}{% endfor %}）</summary>{% for e in r[key] %}<p class="meta">[{{ e.check }}] {{ e.page }} → {{ e.target }}：{{ e.reason }}</p>{% endfor %}</details>{% endif %}{% endfor %}
+  {% if r.merges %}<details><summary>疑似重复（只提示）{{ r.merges|length }}</summary>{% for m in r.merges %}<p class="meta">{{ m.keep }} ≈ {{ m.duplicates|join('、') }}：{{ m.reason }}</p>{% endfor %}</details>{% endif %}
+  {% if r.empty_topics %}<p class="refresh">以下主题已没有成员，页面保留（删除需你确认）：{{ r.empty_topics|join('、') }}</p>{% endif %}
+  {% if r.uncreated_topics %}<details><summary>未创建的候选主题 {{ r.uncreated_topics|length }}</summary>{% for e in r.uncreated_topics %}<p class="meta">{{ e.slug }}（{{ e.title }}）：{{ e.reason }}</p>{% endfor %}</details>{% endif %}
+  {% if r.skipped %}<details><summary>未完成 {{ r.skipped|length }}</summary>{% for e in r.skipped %}<p class="meta">{{ e.stage }} {{ e.key }}：{{ e.reason }}</p>{% endfor %}</details>{% endif %}
+</section>
+{% endif %}
+{% if proposal %}
+<section class="panel" id="proposal">
+  <h2>提案 <small class="meta">{{ proposal.created_at[:16]|replace('T', ' ') }} · {{ proposal.backend }} / {{ proposal.model }} · {% if proposal.billing == 'plan' %}套餐内 · 输入 {{ proposal.prompt_tokens|default(0) }} / 输出 {{ proposal.completion_tokens|default(0) }} tokens{% else %}费用 ${{ "%.4f"|format(proposal.cost|default(0)) }}{% endif %}</small></h2>
+  {% if proposal.summary %}<p>{{ proposal.summary }}</p>{% endif %}
+  {% for line in proposal.dropped %}<p class="meta">解析时丢弃：{{ line }}</p>{% endfor %}
+  {% if proposal.stages %}<p class="meta">{% for stage in proposal.stages %}{{ stage.title }} {{ stage.calls }} 次{% if proposal.billing != 'plan' %} ${{ "%.4f"|format(stage.cost) }}{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}{% if proposal.rejected %} · 代码校验丢弃 {{ proposal.rejected|length }} 项{% endif %}</p>{% endif %}
+  {% for entry in proposal.skipped %}<p class="refresh">未完成（{{ entry.stage }} {{ entry.key }}）：{{ entry.reason }}</p>{% endfor %}
+  {% if proposal.status == 'applied' %}
+    {% set result = proposal.result %}
+    <div class="saved" role="status">
+      <p>已写入：新建主题 {{ result.created_topics|length }} 个，归属 {{ result.assigned|length }} 页，新增链接 {{ result.links|length }} 条。</p>
+      {% for slug, topics in result.assigned.items() %}<p class="meta">{{ page_name(slug) }} 归入 {% for topic in topics %}{{ page_name(topic) }}{% if not loop.last %}、{% endif %}{% endfor %}</p>{% endfor %}
+      {% for entry in result.skipped %}<p class="meta">跳过 {{ entry.id }}：{{ entry.reason }}</p>{% endfor %}
+      {% for entry in result.conflicts %}<p class="refresh">未处理 {{ entry.slug }}（页面在预览后被改动）：{{ entry.reason }}</p>{% endfor %}
+    </div>
+  {% elif stale %}<p class="refresh">知识库在预览后已变化，该提案不能再写入，请重新生成。</p>{% endif %}
+  <form method="post" action="/wiki/organize/apply">
+    <input type="hidden" name="id" value="{{ proposal.id }}">
+    <h3>主题及成员（{{ proposal.topics|length }}）</h3>
+    {% for topic in proposal.topics %}<p><label><input type="checkbox" name="items" value="{{ topic.id }}" checked{% if proposal.status != 'proposed' %} disabled{% endif %}> {% if topic.slug in titles %}{{ page_name(topic.slug) }}{% else %}新建主题《{{ topic.title }}》<code>{{ topic.slug }}</code>{% endif %}</label>{% if topic.summary %}<span class="meta"> · {{ topic.summary }}</span>{% endif %}<br><span class="meta">成员：{% for member in topic.members %}{{ page_name(member) }}{% if proposal.samples and proposal.samples > 1 and topic.support and member in topic.support %}（{{ topic.support[member] }}/{{ proposal.samples }}{% if topic.support[member] < proposal.samples %}，不稳定{% endif %}）{% endif %}{% if not loop.last %}、{% endif %}{% endfor %}</span></p>{% else %}<p class="empty">没有主题建议。</p>{% endfor %}
+    <h3>建议链接（{{ proposal.links|length }}）</h3>
+    {% for link in proposal.links %}<p><label><input type="checkbox" name="items" value="{{ link.id }}" checked{% if proposal.status != 'proposed' %} disabled{% endif %}> {{ page_name(link.source) }} → {{ page_name(link.target) }}{% if proposal.samples and proposal.samples > 1 %}（{{ link.support }}/{{ proposal.samples }}{% if link.support < proposal.samples %}，不稳定{% endif %}）{% endif %}</label><br><span class="meta">{{ link.reason }}</span>{% if link.evidence %}<br><span class="meta">证据：{{ link.evidence[0].text }}</span>{% endif %}</p>{% else %}<p class="empty">没有链接建议。</p>{% endfor %}
+    <h3>疑似重复（{{ proposal.merges|length }}，只提示，不合并）</h3>
+    {% for merge in proposal.merges %}<p>保留 {{ page_name(merge.keep) }}；疑似重复 {% for slug in merge.duplicates %}{{ page_name(slug) }}{% if not loop.last %}、{% endif %}{% endfor %}<br><span class="meta">{{ merge.reason }}</span></p>{% else %}<p class="empty">没有疑似重复。</p>{% endfor %}
+    {% if proposal.status == 'proposed' %}<div class="toolbar"><button class="fb primary" type="submit"{% if stale %} disabled{% endif %}>写入所选条目</button><p class="meta">逐页核对文件；预览后被改动的页面会跳过并列出。</p></div>{% endif %}
+  </form>
+  {% if proposal.status == 'proposed' and proposal.scope %}<form method="post" action="/wiki/organize/dismiss" class="toolbar"><input type="hidden" name="id" value="{{ proposal.id }}"><button class="fb" type="submit">驳回提案</button><p class="meta">不写入任何条目；本提案范围内的页面记为已维护（预览后又改动的页面仍待关联）。</p></form>{% endif %}
+</section>
+{% endif %}
+<section class="panel">
+  <h2>已保存的提案（{{ proposals|length }}）</h2>
+  {% for item in proposals %}<div class="toolbar"><a href="/wiki/organize?id={{ item.id }}#proposal">{{ (item.created_at or '')[:16]|replace('T', ' ') }}</a><span class="meta">{{ '批次' if item.mode == 'batch' else '全库' }} · {{ {'applied': '已写入', 'dismissed': '已驳回'}.get(item.status, '待确认') }} · {{ item.topics }} 主题 / {{ item.links }} 链接 / {{ item.merges }} 重复</span><form method="post" action="/wiki/organize/delete"><input type="hidden" name="id" value="{{ item.id }}"><button class="fb small" type="submit">删除</button></form></div>{% else %}<p class="empty">还没有提案。</p>{% endfor %}
+</section>
+{% endblock %}

@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}知识地图 · Wiki{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ static_asset('wiki_graph.css') }}">{% endblock %}
+{% macro item_text(entry) %}{{ entry.title }} {{ entry.aliases|join(' ') }}{% endmacro %}
+{% block content %}
+<header class="page-header"><div><h1>知识库</h1></div><div class="page-actions"><a class="fb" href="/wiki/organize">关联整理</a></div></header>
+{% include "_wiki_nav.html" %}
+{% if not atlas.topics %}
+<section class="panel empty" id="atlas-empty">
+  <p>还没有主题。主题把同一领域的概念、实体和资料聚在一起，地图按主题展示它们之间的关系。</p>
+  <p><a class="fb primary" href="/wiki/organize">用关联整理生成主题建议</a> <a class="fb" href="/wiki">进入知识页面列表</a></p>
+  <p class="help">也可以在命令行用 <code>sb wiki topic create</code> 与 <code>sb wiki topic set</code> 手工建立。</p>
+</section>
+{% else %}
+<div class="toolbar">
+  <label for="atlas-filter" class="sr-only">按标题或别名筛选</label>
+  <input id="atlas-filter" type="search" placeholder="按标题或别名筛选…" autocomplete="off" aria-controls="atlas">
+  <span id="atlas-count" class="list-count" role="status">{{ atlas.topics|length }} 个主题</span>
+</div>
+<div id="atlas" class="atlas">
+{% for block in atlas.topics %}
+<section class="panel atlas-topic" id="topic-{{ block.slug }}" data-atlas-block aria-labelledby="topic-title-{{ loop.index }}">
+  <header class="atlas-topic-head">
+    <div><h2 id="topic-title-{{ loop.index }}"><a href="{{ block.url }}">{{ block.title }}</a></h2>{% if block.summary %}<p class="meta">{{ block.summary }}</p>{% endif %}</div>
+    <p class="meta atlas-counts">概念 {{ block.counts.concept }} · 实体 {{ block.counts.entity }} · 资料 {{ block.counts.material }} · <a href="/wiki/graph?topic={{ block.slug|urlencode }}">在图谱中查看</a></p>
+  </header>
+  <div class="atlas-columns">
+    <div><h3>概念与实体</h3>
+      <ul class="atlas-list">{% for entry in block.knowledge %}<li data-atlas-item data-filter-text="{{ item_text(entry) }}"{% if entry.shared %} class="shared"{% endif %}><a href="{{ entry.url }}">{{ entry.title }}</a>{% if entry.kind == 'entity' %}<span class="tag">实体</span>{% endif %}<span class="meta" title="被 {{ entry.support }} 份材料支持">{{ entry.support }} 份材料</span></li>{% else %}<li class="empty">暂无概念或实体。</li>{% endfor %}</ul>
+    </div>
+    <div><h3>资料</h3>
+      <ul class="atlas-list">{% for entry in block.materials %}<li data-atlas-item data-filter-text="{{ item_text(entry) }}"><a href="{{ entry.url }}">{{ entry.title }}</a><span class="tag">{{ knowledge_kinds.get(entry.kind, entry.kind) }}</span><span class="meta">{{ entry.reading_title }}</span></li>{% else %}<li class="empty">暂无资料。</li>{% endfor %}</ul>
+    </div>
+  </div>
+  {% if block.neighbors %}<p class="meta atlas-neighbors">相邻主题：{% for other in block.neighbors %}<a href="#topic-{{ other.slug }}" title="共享 {{ other.shared }} 页，成员间 {{ other.linked }} 条链接">{{ other.title }}（{{ other.count }}）</a>{% if not loop.last %}、{% endif %}{% endfor %}</p>{% endif %}
+</section>
+{% endfor %}
+{% if atlas.unassigned %}
+<section class="panel atlas-topic" id="topic-unassigned" data-atlas-block>
+  <details data-atlas-fold{% if atlas.unassigned|length <= 30 %} open{% endif %}><summary><h2 class="atlas-inline-heading">未归入主题（{{ atlas.unassigned|length }}）</h2></summary>
+    <ul class="atlas-list atlas-grid">{% for entry in atlas.unassigned %}<li data-atlas-item data-filter-text="{{ item_text(entry) }}"><a href="{{ entry.url }}">{{ entry.title }}</a><span class="tag">{{ knowledge_kinds.get(entry.kind, entry.kind) }}</span></li>{% endfor %}</ul>
+  </details>
+</section>
+{% endif %}
+<p class="empty" id="atlas-filter-empty" hidden>没有匹配的条目。试试其他关键词，或清除筛选。</p>
+</div>
+<script src="{{ static_asset('wiki_atlas.js') }}" defer></script>
+{% endif %}
+{% endblock %}

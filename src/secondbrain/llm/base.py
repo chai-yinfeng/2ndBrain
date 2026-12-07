@@ -69,4 +69,6 @@ def make_backend(name: str, settings: LLMSettings, api_key: str | None = None) -
         from secondbrain.llm.deepseek import DeepSeekBackend
 
         return DeepSeekBackend(settings, api_key)
+    if name == "chatgpt":  # 需要账号与所选模型：统一经 ops.select_backend 构造（ADR 0038）
+        raise LLMError("ChatGPT 套餐后端须经 ops.select_backend 构造")
     raise LLMError(f"未知的 LLM 后端：{name}")

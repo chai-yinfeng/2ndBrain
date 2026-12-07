@@ -3,7 +3,7 @@
 data/wiki/
   index.md                    按类别列出所有页面：- [[slug]] — 一行摘要（由代码根据页面重建）
   log.md                      只追加：## [YYYY-MM-DD] ingest | Title
-  pages/{concepts,entities,papers,materials}/<slug>.md   YAML frontmatter + Markdown 正文
+  pages/{topics,concepts,entities,papers,materials}/<slug>.md   YAML frontmatter + Markdown 正文
   raw/<item_id>.md            原文（标题、URL、正文）；不是 wiki 页面，lint / index / 图谱都忽略
 """
 
@@ -19,9 +19,11 @@ from pathlib import Path
 import yaml
 
 PAGE_TYPES = {
+    "topic": "topics",
     "concept": "concepts", "entity": "entities", "paper": "papers", "material": "materials",
 }
 TYPE_TITLES = {
+    "topic": "主题",
     "concept": "概念",
     "entity": "实体",
     "paper": "论文",
@@ -104,6 +106,22 @@ def _name_key(text: str) -> str:
     return unicodedata.normalize("NFC", text).strip().casefold()
 
 
+def name_pattern(name: str, *, flags: int = 0) -> re.Pattern:
+    """ASCII 字母数字开头 / 结尾的名称要求词边界（"rag" 不命中 "storage"、"tao" 不命中
+    "Lintao"）；中文等其他字符照旧按子串匹配。连字符算边界，"zero" 仍会命中 "near-zero"。"""
+    head = r"(?<![A-Za-z0-9])" if re.match(r"[A-Za-z0-9]", name) else ""
+    tail = r"(?![A-Za-z0-9])" if re.search(r"[A-Za-z0-9]\Z", name) else ""
+    return re.compile(head + re.escape(name) + tail, flags)
+
+
+def _case_sensitive(name: str) -> bool:
+    """单个 token 且首字母之后有大写的名称（缩写与驼峰：TPU、TAO、ZeRO、vLLM、PagedAttention）
+    按原样大小写匹配：它们在正文中写法固定，小写形式多是普通词或人名（near-zero、Y. Tao）。"""
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+./-]*", name)) and any(
+        ch.isupper() for ch in name[1:]
+    )
+
+
 @dataclass
 class Page:
     slug: str
@@ -117,14 +135,35 @@ class Page:
 
     @property
     def kind(self) -> str:
-        """展示类别与稳定文件类型分离；人工分类优先。"""
+        """展示类别与稳定文件类型分离；人工分类优先，但主题不是可手选类别。"""
+        if self.type == "topic":
+            return "topic"
         manual = self.meta.get("knowledge_kind")
-        if manual in TYPE_TITLES:
+        if manual in TYPE_TITLES and manual != "topic":
             return manual
         if self.type == "material":
             kind = self.meta.get("material_kind")
             return kind if kind in {"paper", "article", "video", "other"} else "other"
         return self.type if self.type in TYPE_TITLES else "other"
+
+    @property
+    def topics(self) -> list[str]:
+        """frontmatter 中的主题归属目标名；兼容 "[[slug]]" 与裸 slug，不在此解析页面。"""
+        values = self.meta.get("topics") or []
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list):
+            return []
+        names = []
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                continue
+            text = value.strip()
+            match = WIKILINK_RE.fullmatch(text)
+            name = match[1].strip() if match else text
+            if name:
+                names.append(name)
+        return names
 
     @property
     def is_trashed(self) -> bool:
@@ -160,11 +199,17 @@ class Page:
             and self.material_sync_status not in {"withdrawn", "unsupported"}
         )
 
-    def names(self) -> list[str]:
-        """用于名称查找；文件名与标题/别名均保留，不把中文转为空 slug。"""
+    def raw_names(self) -> list[str]:
+        """未折叠大小写的名称（NFC、去首尾空白）。"""
         stem = self.path.stem if self.path else self.slug.rsplit("/", 1)[-1]
         names = [self.slug, stem, stem.replace("-", " "), self.title, *self.aliases]
-        return [_name_key(n) for n in names if isinstance(n, str) and n]
+        return [
+            unicodedata.normalize("NFC", n).strip() for n in names if isinstance(n, str) and n
+        ]
+
+    def names(self) -> list[str]:
+        """用于名称查找；文件名与标题/别名均保留，不把中文转为空 slug。"""
+        return [_name_key(n) for n in self.raw_names()]
 
     def links(self) -> set[str]:
         return wikilink_targets(self.body)
@@ -391,15 +436,20 @@ class Wiki:
         return any(part in {"raw", "resources", "attachments", "assets", "notes"} for part in parts)
 
     def mentioned_in(self, text: str, limit: int) -> list[Page]:
-        """名字出现在 text 中的页面（名字至少 3 个字符），按名字长度降序取前 limit 个。"""
-        haystack = text.lower()
+        """名字出现在 text 中的页面（名字至少 3 个字符），按名字长度降序取前 limit 个。
+
+        英文 / 数字边缘按词边界匹配；缩写与驼峰名区分大小写（见 `_case_sensitive`），与之
+        同形的小写 slug 不另算；其余不区分大小写；中文按子串匹配。
+        """
+        original = unicodedata.normalize("NFC", text)
+        haystack = original.casefold()
         hits = []
         for page in self.pages.values():
             if not page.is_visible:
                 continue
-            best = max((len(n) for n in page.names() if len(n) >= 3 and n in haystack), default=0)
-            if best:
-                hits.append((best, page))
+            span = mention_span(page, original, haystack)
+            if span:
+                hits.append((span[0], page))
         hits.sort(key=lambda h: (-h[0], h[1].slug))
         return [p for _, p in hits[:limit]]
 
@@ -408,6 +458,31 @@ class Wiki:
             p for p in self.pages.values()
             if p.type == "concept" and p.is_visible
         ]
+
+
+def mention_span(page: Page, original: str, haystack: str) -> tuple[int, int, int] | None:
+    """页面最长的名称在文本中的首次出现：(名称长度, 起点, 终点)，规则见 `Wiki.mentioned_in`。
+
+    original 为 NFC 文本，haystack 为其 casefold；区分大小写的名称的位置相对 original，
+    其余相对 haystack（两者长度不同时位置只是近似）。
+    """
+    best = None
+    raws = page.raw_names()
+    # slug / 文件名是标题的小写形式时（tao ← TAO），由区分大小写的写法决定。
+    sensitive = {_name_key(raw) for raw in raws if _case_sensitive(raw)}
+    for raw in raws:
+        if len(raw) < 3 or (best and len(raw) <= best[0]):
+            continue
+        if _case_sensitive(raw):
+            found = name_pattern(raw).search(original)
+        elif _name_key(raw) in sensitive:
+            continue
+        else:
+            key = _name_key(raw)
+            found = key in haystack and name_pattern(key).search(haystack)
+        if found:
+            best = (len(raw), found.start(), found.end())
+    return best
 
 
 def parse_page(text: str, slug: str, path: Path | None = None) -> Page:

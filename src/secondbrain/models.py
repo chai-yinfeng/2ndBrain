@@ -213,6 +213,9 @@ class LaneCaps(BaseModel):
 class RunSettings(BaseModel):
     fetch_limit: int = Field(default=20, ge=1)
     max_cost_usd: float = 0.5  # 单次 run 估算费用上限，超过则不调用 L2
+    # ChatGPT 套餐不按 token 计价，max_cost_usd 不起作用；改按单次 run 的调用数设上限（ADR 0038），
+    # 达到后不再发起调用，并记入运行失败提醒。
+    plan_max_calls: int = Field(default=200, ge=1)
 
 
 class PersonalizeSettings(BaseModel):
@@ -244,7 +247,14 @@ class WikiSettings(BaseModel):
     index_max_chars: int = Field(default=8_000, ge=500)  # 送入 ingest 的 index.md 上限
     related_pages: int = Field(default=5, ge=0)  # 送入 ingest 的候选相关页面数
     related_page_chars: int = Field(default=2_000, ge=200)  # 每个相关页面的截断长度
+    # 单次相关性判定调用送判的候选字符预算（资源边界；超出的候选不送判，数量记录）
+    related_judge_chars: int = Field(default=20_000, ge=1000)
     related_max_chars: int = Field(default=2_000, ge=0)  # L1 wiki 内容参考上限（0 关闭）
+    organize_max_chars: int = Field(default=60_000, ge=1000)  # 全库关联整理的目录输入上限
+    # ChatGPT 套餐不按 token 计价，run.max_cost_usd 不起作用；关联整理改按单次预览的调用数设上限。
+    plan_max_calls: int = Field(default=200, ge=1)
+    # 批量整理材料结束后自动运行一次批次自动关联维护（ADR 0037）；false 关闭。
+    auto_organize_after_ingest: bool = True
 
 
 class SummarySettings(BaseModel):

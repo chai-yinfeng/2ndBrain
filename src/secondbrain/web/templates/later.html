@@ -21,6 +21,7 @@
   <div class="row-main">
     <h3>{{ material_title(links, r.title) }}{% if r.id in incomplete %}<span class="tag warn">正文待补充</span>{% endif %}</h3>
     <p class="meta">{{ r.source_id or "主动添加" }}<span aria-hidden="true"> · </span>{{ r.added_at[:10] }} 加入</p>
+    {% if r.id in related %}{% set rel = related[r.id] %}<p class="meta related-line">相关知识：{% for item in rel.pages %}<a href="/wiki/page/{{ item.slug|urlencode }}">{{ item.title }}</a>{% if not loop.last %}、{% endif %}{% endfor %}{% if rel.topics %}<span aria-hidden="true"> · </span>主题：{% for topic in rel.topics %}<a href="/wiki/page/{{ topic.slug|urlencode }}">{{ topic.title }}</a>{% if not loop.last %}、{% endif %}{% endfor %}{% endif %}</p>{% endif %}
   </div>
   <div class="row-actions">
     {% with item_id=r.id, return_to="later" %}{% include "_mark_read.html" %}{% endwith %}

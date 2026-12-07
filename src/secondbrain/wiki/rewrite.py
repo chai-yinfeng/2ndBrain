@@ -15,8 +15,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from secondbrain import config, db
-from secondbrain.llm.base import LLMError, make_backend
+from secondbrain import config, db, ops
+from secondbrain.llm.base import LLMError
 from secondbrain.llm.usage import record_call
 from secondbrain.wiki.ingest import estimate_ingest_cost
 from secondbrain.wiki.relations import filter_machine_links, relation_context
@@ -207,7 +207,7 @@ def _replace_body(body: str, draft: str) -> str:
 def _safe_draft(wiki: Wiki, page: Page, text: str) -> str:
     if any(marker in text for marker in (
         _START, _END, "<!-- human-relation:", "<!-- wiki-ingest:", "<!-- wiki-ingest:start",
-        "<!-- wiki-ingest:end", "<!-- material-",
+        "<!-- wiki-ingest:end", "<!-- material-", "<!-- topic-members:",
     )):
         raise RewriteError("模型正文包含受保护的编辑标记")
     if any(title in _PROTECTED for _, _, title in _sections(text)):
@@ -286,9 +286,10 @@ def _generate(session: dict, wiki: Wiki, page: Page, echo: Echo) -> dict:
         config.load_env()
         settings = config.load_settings()
         fs = config.pipeline_settings(settings)
-        backend = make_backend(
-            config.llm_backend(settings), fs.llm, os.environ.get("DEEPSEEK_API_KEY")
-        )
+        try:  # 后端与其他 LLM 路径相同（ADR 0038），失败不切换
+            _, backend, fs = ops.select_backend(settings, fs)
+        except ops.OpsError as exc:
+            raise LLMError(str(exc)) from exc
         conn = db.connect()
         guidance = "\n".join(
             item["content"] for item in session["messages"] if item["role"] == "user"
@@ -359,6 +360,8 @@ def start_session(slug: str, context: str, echo: Echo = lambda _: None) -> dict:
     with _lock():
         wiki = _wiki()
         page = _page(wiki, slug)
+        if page.type == "topic":
+            raise RewriteError("主题页暂不支持模型重整")
         now = _now()
         session = {
             "id": uuid4().hex, "slug": page.slug, "title": page.title,

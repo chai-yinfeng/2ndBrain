@@ -61,7 +61,7 @@ flowchart LR
 ## Web 视觉与图谱工作区（2026-11-17）
 
 - 保留 FastAPI/Jinja2/HTMX 与本地静态资源，不引入 React 或 shadcn 运行时。共享 CSS 定义中性色、表面/边框、主次按钮、表单、紧凑列表及焦点状态；导航固定在左侧，窄屏改为带 Escape/焦点管理的抽屉。
-- `ui.js` 在样式加载前解析浏览器偏好；`light / dark / system` 存在 `localStorage.secondbrain-theme`，默认 system。解析后的主题写入根元素，并发送 `secondbrain:themechange`，Cytoscape 即时更新画布样式，不改应用配置或数据库。
+- `ui.js` 在样式加载前解析浏览器偏好；`light / dark / system` 存在 `localStorage.secondbrain-theme`，默认 system。解析后的主题写入根元素，并发送 `secondbrain:themechange`，页面局部图（Cytoscape）即时更新样式（全库星图固定为深色夜空），不改应用配置或数据库。
 - 导航和页签使用固定字重，通过颜色和底色表达选中状态。周次跳转和任务选中计数预留位置；图谱状态栏限制为固定行数，信源弹窗的顶部与标题操作保持固定，长结果在窗口主体内滚动。
 - 添加页和主视图共用内容边距，快速输入保留宽度上限。亮暗主题使用中性灰表面与蓝色强调色，字重、间距和选中状态尺寸一致。
 - `sources.js` 仅在来源页加载：最近导入按配置原顺序逆序展示，名称排序使用浏览器 Intl.Collator（中文、大小写不敏感、数字排序），偏好仅写本地浏览器。来源设置/主页识别/选文使用原生模态 dialog，负责焦点与 Escape，长内容独立滚动；每次只开一个，预览能直接切设置。关闭后的响应只更新隐藏窗口，不重新打开；唯一导入状态节点随预览窗口移动，关闭后保留在窗口内，不把长结果塞回列表造成位移。有效推断范围的提示与失败颜色分开。
@@ -75,10 +75,11 @@ flowchart LR
 - 两种回顾共享日期列和条目列，窄屏把日期放在当日条目上方。同一主题在不同日期的实际改动分别显示。
 - 标题链接按上下文选择可见知识页、原站或本地原件。材料详情保留个人笔记和外部讨论链接，导入和抓取记录、手动整理与补全文分组折叠。保存的正文继续供既有整理流程使用，通过独立阅读视图按需加载。
 - 材料详情根据共同来源主题展示相关材料，按共享主题数量优先排序。一条材料推荐由已有 Wiki 来源支持，图谱边仍来自 Markdown 页面链接。
-- 模型的语义判断与相关页召回不同：当前 `Wiki.mentioned_in`仍按名称/别名字面命中取候选，模型另外看到有界索引和正文节选。已有别名不等于已实现未知同义实体归并或跨域语义检索，本轮不引入embedding或新检索服务。
+- 相关页召回（ADR 0034）：单篇整理先用 cheap 模型从材料标题与开头生成检索词（含同义与中英文写法），在 SQLite FTS5 库内索引（`wiki/search.py`，数据目录 `wiki_search.db`，派生、可删除重建，按内容哈希增量同步；汉字逐字成词 + 短语查询）中检索，按 rank 排序；字面提及（`Wiki.mentioned_in`）作为一个来源合并，cheap 模型一次判定后纳入，不再沿主题与链接扩展（ADR 0034「修订二」）。总数受 `wiki.related_pages` 约束，未纳入数量会记录下来。`sb wiki search` 是只读检索，会显示主题与链接邻居。仍不引入 embedding 或新检索服务。
 - 信源封面只在设置中显式更新；页面读取本地 `data/source-visuals/`，缓存身份绑定规范化主页，名称/ID修改不串图。获取共享现有 Reader，单响应至多1MiB、累计2MiB、6请求，栅格类型/MIME与尺寸检查，拒绝 SVG/HTML；优先分享图、其次站点图标、最后首字母。列表／卡片偏好与排序一样仅保存在浏览器，图片失败不改变采集配置。
 - 图谱沿用 Markdown 派生 API，画布为主、右侧节点 inspector；移动端上下排列。借鉴 [Archify](https://github.com/tt-a1i/archify) 的聚焦探索/源依据，以及 [Graphify](https://github.com/Graphify-Labs/graphify) 的搜索筛选/详情交互；没有复制其代码或引入 MCP/托管服务。
-- 全局图用可复现的初始坐标运行 Cytoscape 内置 CoSE，沿真实页面链接聚拢，并分开放置不相连的分量；位置不是语义相似度。局部图对已展开子图做广度优先遍历，中心固定，每圈对应最短跳数；类别筛选仅隐藏节点和边，不改变路径计算。选择、筛选和主题变化不重排，返回全局恢复初始位置。普通边含义、草稿过滤、人工关联约束不变。
+- 全库星图（`/wiki/graph`）默认是三维星系（`static/wiki_graph_3d.js` + vendored 3d-force-graph，见 ADR 0033「全库星图的渲染方式」），以视觉为主：缓慢自转、拖拽旋转、滚轮缩放，主题名常驻、按远近淡出，交互与下述二维版一致；`?render=canvas` / `gl` 切回二维，WebGL 不可用时自动回退。二维版（`static/wiki_graph.js`）只承担俯瞰与定位：Canvas 2D 自绘，不依赖 Cytoscape；无论站点亮暗主题，舞台都是深色夜空。节点是无标签的发光点（预渲染径向渐变贴图，`lighter` 叠加），半径按 degree，主题页最大最亮；默认按主题着色（成员取首个主题，超过 8 个主题循环并逐轮提亮），可切换按类别；边极细、主题归属边更淡。布局为自写力导向（d3-force 同款公式；节点超过 500 时斥力改用网格质心近似），初始坐标由页面路径作种子，每次打开形状一致；位置不是语义相似度。收敛后只保留缓慢漂移、呼吸与少量沿边脉冲，`prefers-reduced-motion` 时为静止画面，页面不可见或画布离开视口时停止动画。悬停点亮直接邻居，缩放到一定程度才出现主题名与枢纽页标签。搜索定位、类别筛选、主题高亮、`focus` / `topic` / `color` 参数、`drafts=1` 与 `day` 回顾光环保留。
+- 局部图放在每个知识页的「局部图」区块（`#local-graph`，`static/wiki_local_graph.js`，Cytoscape）：数据取 `/wiki/graph.json` 后在前端按 slug 取 1 跳 / 2 跳邻域，超过 60 个节点按跳数与 degree 截断并提示；径向布局（中心固定，1 跳按类别一圈，2 跳在外圈靠近其上级），标签朝外；页面链接、带理由的链接、主题归属分别用实线、强调色线、虚线；悬停或点击连线显示 `reasons`。星图 inspector 的「以此为中心」跳到该页局部图。普通边含义、草稿过滤、人工关联约束不变。
 - HTML 使用 `Cache-Control: no-store`；所有模板静态资源通过 `static_asset` 生成内容摘要 query 版本，静态响应（含304）使用 `no-cache`。摘要按文件元数据缓存并在变更后重算，避免无版本资源地址在浏览器/代理中把新 HTML 和旧 CSS/JS 混用；不是依靠前端框架解决资源发布一致性。
 
 
@@ -106,6 +107,35 @@ flowchart LR
 - 根目录及外部知识子目录页面可加入网络；raw、resources、notes、隐藏目录和 index/log 不作为知识节点。外部编辑后重建目录即可，不维护另一份图数据。
 - Web 提供全局图、局部中心、直接邻居逐步展开、名称定位、详情与反向链接。普通边只表示链接，机器推断与来源说明仍放在正文。
 - Markdown 经严格标签/属性/URL 白名单输出；KaTeX 离线渲染公式且 `trust:false`，不以兼容性为由允许不安全 HTML。
+
+## 主题层与带理由的边（M17 第一块，见 ADR 0033）
+
+- 新页面类型 `topic`，文件在 `pages/topics/<slug>.md`，由人工通过 `sb wiki topic create` 新建；不是可手选的资料类别，也不能被改成其他类别。
+- 归属的事实来源是成员页 frontmatter `topics: ["[[slug]]"]`（兼容裸 slug），只认唯一解析到的可见主题页；主题不嵌套。主题页正文 `<!-- topic-members:start/end -->` 之间的成员清单由 `sync_topic_members` 派生（按类别分组、组内按标题排序），标记外文字不变；`set_topics`、`sb wiki reindex` 与 Web 重新索引时重建。
+- `/wiki/graph.json` 的边为 `{source, target, kind, reasons}`：`kind` 为 `topic`（成员归属）或 `link`（普通链接）；`reasons` 是从两端正文「关联依据」小节解析的 `{from, text}` 说明文字。节点增加 `topics`。人工 block 的关系与归属都不出边。
+- 模型暂不能创建或修改主题页：`WikiPlan` 不接受 `type: topic`，对主题页的 update 被拒绝，单页重整拒绝主题页。
+- 可见性或类别变化后由 `topics.rebuild_derived` 同时重建成员清单与 index。
+- 全库关联整理（`wiki/organize.py`，CLI `sb wiki organize`，Web `/wiki/organize`）：预览分步调用 strong 模型（主题划分 → 主题内链接 → 代码找正文证据的跨主题候选并判定 → 证据驱动的双主题归属判定 → 重复候选判定，见 ADR 0033「分步关联整理与指标」及其后各节），不预设主题数量与大小等形状；`--samples N` 独立生成 N 份并合并，条目记录支持度；主题划分与主题内链接只发页面目录与人工关系（上限 `wiki.organize_max_chars`），证据、归属与重复判定附去掉个人笔记的正文片段；累计费用受 `run.max_cost_usd` 约束，未完成部分与资源上限的超出部分记入提案。离群“待看”清单见 `sb wiki organize --metrics` / `--show`。指标见 `wiki/organize_metrics.py` 与 `sb wiki organize --metrics`。提案连同 vault 指纹存 `data/wiki_organize/<id>.json`；用户勾选后写入，主题归属只追加，链接写入「机器关联」`- [[目标|标题]]：理由`，疑似重复只展示。vault 变化则拒绝，逐页 hash 冲突跳过并报告。
+- 单篇整理与批次维护分层（ADR 0035，取代 ADR 0033「单篇整理的多页共同维护」）：单篇整理只写材料 / 概念页内容、补充已有概念页（相关页由 ADR 0034 的检索 + 模型判定提供）与正文自然 `[[wikilink]]`；不再写主题归属与带理由的边（`set_topics`、`creates[].topics` 被拒绝，`add_links` 的理由丢弃，新正文里的「关联依据 / 机器关联」小节改名为「相关页面」），已有的归属与理由不改动。`graph.relation_reasons` 同时解析「关联依据」与「机器关联」中带理由的条目。
+- 待关联状态（`wiki/maintenance.py`）：数据目录 `wiki_maintenance.json` 记录每个可见非主题页“已维护时”的内容哈希（标题、别名、摘要、主题、去掉私人小节的正文）；哈希不符或不在记录中的页面为待关联。批次维护或全库重整的提案写入 / 驳回后，范围内页面与写入改动过的页面记为已维护；文件丢失或损坏时全部视为待关联，批次维护拒绝运行并提示先全库重整或 `--mark-maintained`。批量整理结束时打印“有 N 页待关联”。
+- 批次维护（`sb wiki organize --batch`，Web `/wiki/organize` 的“生成批次维护提案”）：只处理待关联页——归入已有主题（发主题标题 / 摘要 / 成员标题与待关联页目录）→ 没有合适主题的页面（含之前遗留的未归属页）建议新主题 → 含这些页面的主题内链接（`focus`）→ 涉及这些页面的跨主题证据（双向字面提及 + 以标题 / 别名检索的命中）判定与双主题归属 → 涉及这些页面的重复判定。提案、勾选、写入、人工 block、只追加、`--samples`（批次维护默认 3 份，ADR 0035）、费用上限与离群提示（只列本批相关）沿用全库重整；`--dismiss` 驳回。
+- 自动关联整理（ADR 0037，`sb wiki organize --auto [--batch]`，Web“全库自动重整 / 批次自动维护”）：
+  - **写入前的三道核对**，全部通过才写入：
+    - 全部样本（默认 3 份）都提出；
+    - 独立复核：只给相关页面去掉个人笔记与关系陈述小节的正文和断言，不给生成阶段的理由；
+    - 复核给出的依据原文能在正文中逐字找到（规范化空白）。
+  - **主题清单与逐页归属**（13c）：全库自动模式的主题划分只调用一次，只取新主题清单，已有主题全部保留；全部非主题页对着固定清单逐页归属 3 次，"全样本一致"指三次都归入同一主题。批次自动维护的新主题步骤同样先取清单再逐页归属。归不进任何主题的页面保持未归入。
+  - **新主题**：至少一个成员通过时才创建，不设成员数下限；未创建的候选主题列入变更记录。通过的成员都属于同一个已有主题时视为改名或拆分，不自动处理。
+  - **来源记录**：每条写入记入数据目录的 `wiki_ledger.db`，内容包括批次、后端与模型、支持度、依据原文与所在页、内容哈希和写入的确切文本。该文件不是派生数据。没有记录的条目按人写的对待，机器永不撤除。
+  - **事后复核**：
+    - 批次模式下，依据所在页的内容变化时复核：依据仍在则保留；不在则独立复核，不通过的撤除。
+    - 全库自动模式对全部条目复核。
+    - 撤除只撤页面上文本与记录一致的条目。
+  - **变更记录与撤销**：变更记录可用 `--log` / `--run` 查看，`--undo` 整批撤销，`--block` 屏蔽单条（复用人工禁止关联）。
+  - **自动触发**：批量整理材料后在同一把 run_lock 内自动运行批次维护，可用 `wiki.auto_organize_after_ingest` 关闭。
+  - **待定**：未通过一致性的条目记入 `wiki_ledger.db` 的 `pending` 表，带相关页面内容哈希；页面照常记为已维护，相关页面变化或全库自动重整时才重新判定。
+  - **关系小节不作依据**：「关联依据」「机器关联」「相关页面」「人工关系」「人工关联」小节（`ingest.RELATION_SECTIONS`）不进入复核正文和证据片段。
+- 显示（`wiki/atlas.py`，纯函数）：`build_atlas` 生成 `/wiki/map` 的主题区块（概念 / 实体附支持材料数，资料附阅读状态，相邻主题）与未归入主题列表；`topic_matrix` 生成主题页的资料 × 概念矩阵与理由；`grouped_connections` 把知识页的相连页面按对方类别分组并附方向与理由。`topics.unread_related` 对未读且无可见材料页的阅读列表材料做名称字面匹配（不调用模型），供阅读列表与主题页「待读」使用。图谱支持 `topic` / `color=topic` URL 参数。侧栏「知识库」指向地图。
 - Obsidian 实际阅读视图已观察到同一页面的公式、表格与代码；完整跨端图谱/资源/编辑联动验收因隔离实例触发钥匙串提示而停止。未重置钥匙串、不要求密码，不把未完成验收标记完成。
 
 ## M15 实现边界
@@ -235,7 +265,7 @@ score = (w_rel·relevance + w_q·quality + w_v·max(novelty, refresher_value)) /
   - `/ops`：用量、立即运行、trust 建议；
   - `/sources`：列表、试抓、添加、启停、删除确认；写 `config/sources.yaml`（M11 起按文本块编辑，保留注释，见 ADR 0018）；
   - `/wiki`：体检按钮；
-  - `/wiki/graph` 与 `/wiki/graph.json`：节点 = 页面，边 = 已存在页面间的 wikilink。
+  - `/wiki/graph` 与 `/wiki/graph.json`：节点 = 页面，边 = 已存在页面间的 wikilink。ADR 0033 起边另带 `kind` / `reasons`，并包含主题归属。
 
 ## html_index 与论文导入增强（M12，见 ADR 0020）
 
@@ -330,7 +360,11 @@ Wiki 概念页 frontmatter（M6）：`mastery`、`last_reviewed`、`interval_day
 
 ## LLM 后端
 
-本机 Web 可以在设置中为材料整理选择 ChatGPT 套餐后端，通过官方 Sign in with ChatGPT 保持独立的账号连接。选择与确认绑定账号、模型及后端。CLI、自动运行和知识同步使用原模型配置。接入与存储边界见 ADR 0032。
+本机 Web 可以在设置中选择 ChatGPT 套餐后端，通过官方 Sign in with ChatGPT 保持独立的账号连接。选择与确认绑定账号、模型及后端。接入与存储边界见 ADR 0032。
+
+`llm.backend`（`deepseek` / `chatgpt` / `fake`）是唯一开关，`SB_LLM_BACKEND` 优先，旧键 `wiki_backend: chatgpt` 是兼容别名（ADR 0038）。所有 LLM 路径（每日 `sb run`、材料整理、知识同步、关联整理、深度摘要、前置知识、lint、rewrite、画像更新、来源分析、连接测试）都经 `ops.select_backend` 取同一个后端；失败直接报错，不降级。套餐下 cheap 与 strong 用同一个选定模型，`--model` 可按次指定（ADR 0036）；费用显示「套餐内」，同时给出调用数与 token。资源上限：关联整理预览用 `wiki.plan_max_calls`，`sb run` 用 `run.plan_max_calls`。提案可以用 `--json` 导出，再用 `--compare` 离线对照。
+
+`sb run`（手动、Web 或定时）因 LLM 原因未完成时，数据目录写 `run-alert.json`，Web 每页顶部显示提醒条（原因、未完成阶段、重跑、关闭）；完整成功后清除。见 ADR 0038。
 
 统一接口（M2）：`complete_json(messages, schema, tier="cheap"|"strong") -> (obj, usage)`，以及 `ping()`（M10，测试连接）。默认 DeepSeek（OpenAI 兼容），`fake` 后端用于离线测试。模型名、价格、预算与配额都写在 settings 中（`config/settings.yaml` 深合并覆盖在 example 之上，M10），便于更换。见 ADR 0002。
 

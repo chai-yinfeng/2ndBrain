@@ -71,7 +71,7 @@ def test_home_supports_materials_and_network_without_digest(network):
         response = client.get("/")
         assert response.status_code == 200
         assert 'action="/quick-capture"' in response.text
-        assert 'href="/wiki"' in response.text
+        assert 'href="/wiki/map"' in response.text
         assert 'href="/wiki/graph"' in client.get("/wiki").text
 
 

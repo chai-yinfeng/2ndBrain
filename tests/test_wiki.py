@@ -349,7 +349,7 @@ def test_digest_links_related_wiki_without_review_budget(client):
     assert "概念复习" not in html
     assert 'data-budget="20/105"' in html
     assert '<a href="/wiki/page/kv-cache">KV cache</a>' in html
-    assert 'href="/wiki"' in html
+    assert 'href="/wiki/map"' in html
 
 
 # ---------- 宽容解析（ADR 0011） ----------

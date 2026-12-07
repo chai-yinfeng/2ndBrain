@@ -32,7 +32,9 @@ def video_text(minutes: int) -> str:
     return format_transcript(segs, 30)
 
 
-def make_row(conn, n, title, content, url=None, method="feed", duration=None, source="blog"):
+def make_row(
+    conn, n, title, content, url=None, method="feed", duration=None, source="blog", now=NOW
+):
     db.insert_item(
         conn,
         db.NewItem(
@@ -45,10 +47,10 @@ def make_row(conn, n, title, content, url=None, method="feed", duration=None, so
             summary=title,
             content=content,
             extract_method=method,
-            published_at=NOW - timedelta(hours=n),
+            published_at=now - timedelta(hours=n),
             duration_seconds=duration,
         ),
-        NOW,
+        now,
     )
     item_id = conn.execute("SELECT MAX(id) FROM items").fetchone()[0]
     return db.item_detail(conn, item_id)
@@ -172,6 +174,8 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(config, "ENV_FILE", tmp_path / "missing.env")
     c = db.connect()
     db.upsert_sources(c, [SourceConfig(id="blog", type="rss", url="u", trust=5)])
+    # run_pipeline 在 Web 测试里按当前时间做 L0 时效过滤，发布时间须相对现在。
+    now = datetime.now(UTC)
     make_row(
         c,
         1,
@@ -180,6 +184,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         url="https://www.youtube.com/watch?v=vid00000001",
         method="transcript",
         duration=1200,
+        now=now,
     )
     make_row(
         c,
@@ -188,6 +193,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "",
         url="https://www.youtube.com/watch?v=vid00000002",
         method="no_transcript",
+        now=now,
     )
     c.commit()
     c.close()

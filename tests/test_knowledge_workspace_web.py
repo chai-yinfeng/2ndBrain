@@ -407,4 +407,6 @@ def test_running_rewrite_protects_session_and_versions(client):
 
 def test_graph_keeps_only_explicit_page_links(client):
     graph = client.get("/wiki/graph.json").json()
-    assert graph["edges"] == [{"source": "cache", "target": "scheduler"}]
+    assert graph["edges"] == [
+        {"source": "cache", "target": "scheduler", "kind": "link", "reasons": []}
+    ]

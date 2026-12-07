@@ -6,6 +6,7 @@ import hashlib
 from collections.abc import Iterable
 
 from secondbrain.wiki.store import Page, Wiki, WikiError, parse_page
+from secondbrain.wiki.topics import rebuild_derived
 
 KIND_TITLES = {
     "concept": "概念", "entity": "实体", "paper": "论文",
@@ -71,15 +72,13 @@ def manage_pages(wiki: Wiki, slugs: Iterable[str], action: str) -> list[str]:
                 page.meta.pop("trashed", None)
             wiki.save_metadata(page, expected_hash=expected)
             changed.append(page.slug)
-        wiki.reload_pages()
-        wiki.rebuild_index()
+        rebuild_derived(wiki)
     except (WikiError, OSError) as exc:
         completed = [page.title for page, _ in pending if page.slug in changed]
         remaining = [page.title for page, _ in pending if page.slug not in changed]
         index_error = ""
         try:
-            wiki.reload_pages()
-            wiki.rebuild_index()
+            rebuild_derived(wiki)
         except (WikiError, OSError) as index_exc:
             index_error = f"；派生目录未能重建：{index_exc}"
         # 不覆盖可能同时发生的外部编辑，也不把部分成功伪装成完整失败。
@@ -97,7 +96,8 @@ def set_kind(wiki: Wiki, slug: str, kind: str) -> None:
         raise WikiError("未知知识类别")
     wiki.reload_pages()
     page, expected = _metadata_snapshot(wiki, selected_pages(wiki, [slug])[0])
+    if page.type == "topic":
+        raise WikiError("主题页不能改为其他资料类别")
     page.meta["knowledge_kind"] = kind
     wiki.save_metadata(page, expected_hash=expected)
-    wiki.reload_pages()
-    wiki.rebuild_index()
+    rebuild_derived(wiki)

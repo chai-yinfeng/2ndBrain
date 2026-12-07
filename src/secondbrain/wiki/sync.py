@@ -12,6 +12,7 @@ from secondbrain import config, db
 from secondbrain.ops import OpsError, ingest_items, run_lock
 from secondbrain.wiki.ingest import material_input_hash
 from secondbrain.wiki.store import Page, Wiki, WikiError
+from secondbrain.wiki.topics import rebuild_derived
 
 
 class SyncConflict(OpsError):
@@ -160,11 +161,13 @@ def _same_revision(conn, iid: int, expected: dict) -> bool:
     return db.lifecycle_states(conn).get(iid, {}) == expected
 
 
-def apply_sync(token: str, echo: Callable[[str], None]) -> dict:
-    """验证预览后同步；付费整理共用既有服务的单次费用上限。"""
+def apply_sync(token: str, echo: Callable[[str], None], *, model: str | None = None) -> dict:
+    """验证预览后同步；付费整理共用既有服务的单次费用上限。
+
+    增量整理走设置中的知识整理后端（可为 ChatGPT 套餐，失败不切换后端，ADR 0036）。"""
     result = {
         "created": [], "updated": [], "withdrawn": [], "review": [], "restored": [],
-        "cost": 0.0, "failures": 0, "errors": [],
+        "cost": 0.0, "failures": 0, "errors": [], "cost_text": "估算费用 $0.0000",
     }
     with run_lock():
         wiki = Wiki(root=config.wiki_dir(), raw_root=config.raw_dir())
@@ -229,11 +232,11 @@ def apply_sync(token: str, echo: Callable[[str], None]) -> dict:
                 except (OSError, ValueError, OpsError, WikiError) as exc:
                     failure(iid, exc)
             if ready:
-                wiki.rebuild_index()
+                rebuild_derived(wiki)
             compile_ids = [change["item_id"] for change in ready if change["needs_ingest"]]
             if compile_ids:
                 try:
-                    summary = ingest_items(compile_ids, echo)
+                    summary = ingest_items(compile_ids, echo, model=model)
                 except (OSError, ValueError, OpsError, WikiError) as exc:
                     for iid in compile_ids:
                         failure(iid, exc)
@@ -241,6 +244,7 @@ def apply_sync(token: str, echo: Callable[[str], None]) -> dict:
                     for key in ("created", "updated"):
                         result[key] = getattr(summary, key)
                     result["cost"] = summary.cost
+                    result["cost_text"] = summary.cost_text()
                     result["failures"] += summary.failures
                     result["errors"].extend(summary.errors)
                 wiki.reload_pages()
@@ -269,8 +273,7 @@ def apply_sync(token: str, echo: Callable[[str], None]) -> dict:
                     except (OSError, WikiError) as exc:
                         for iid in affected:
                             failure(iid, exc)
-                wiki.reload_pages()
-                wiki.rebuild_index()
+                rebuild_derived(wiki)
             for change in ready:
                 iid = change["item_id"]
                 if iid in failed:

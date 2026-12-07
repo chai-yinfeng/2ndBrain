@@ -10,6 +10,7 @@ import hashlib
 import os
 import re
 import tempfile
+import threading
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -113,6 +114,7 @@ def _settings():
 
 
 def _backend(settings, fs):
+    """按 API key 计费的后端（deepseek、fake）的构造点；ChatGPT 套餐见 llm_backend_for。"""
     name = config.llm_backend(settings)
     try:
         return name, make_backend(name, fs.llm, os.environ.get("DEEPSEEK_API_KEY"))
@@ -120,14 +122,95 @@ def _backend(settings, fs):
         raise OpsError(str(exc)) from exc
 
 
+def select_backend(settings, fs, model: str | None = None):
+    """所有 LLM 路径共用的后端（ADR 0038）：返回 (后端名, 后端, 按后端调整后的 fs)。
+    选了 ChatGPT 套餐时 fs 的 cheap / strong 都换成所选模型、价格表为空（不按 token 计价）。
+    构造失败抛出 OpsError，不切换到其他后端。"""
+    name, fs, account = llm_destination(settings, fs, model)
+    return name, llm_backend_for(name, settings, fs, account, override=bool(model)), fs
+
+
+class CallLimit:
+    """ChatGPT 套餐下 sb run 的调用数上限（run.plan_max_calls，ADR 0038）：达到上限后不再发起
+    调用，之后的调用直接报错（各阶段照常记为失败），运行结束时记入失败提醒。
+    线程安全（L1 / L2 并发）。"""
+
+    def __init__(self, backend, limit: int):
+        self.backend, self.limit = backend, limit
+        self.name = backend.name
+        self.calls = 0
+        self.exhausted = False
+        self._lock = threading.Lock()
+
+    def model_name(self, tier):
+        return self.backend.model_name(tier)
+
+    def ping(self):
+        return self.backend.ping()
+
+    def complete_json(self, messages, schema, tier):
+        with self._lock:
+            if self.calls >= self.limit:
+                self.exhausted = True
+                raise LLMError(f"调用数达到上限 run.plan_max_calls={self.limit}，未发起本次调用")
+            self.calls += 1
+        return self.backend.complete_json(messages, schema, tier)
+
+
+RUN_STAGES = ["抓取", "L1 粗筛", "L2 精读", "回补", "分级"]
+
+
+def _settle_alert(r: RunReport, limiter: CallLimit | None, backend_name: str) -> None:
+    """LLM 原因（额度、账号、资源上限、调用失败）使本次运行未完成时记入提醒；完整完成时清除。"""
+    from secondbrain import run_alert
+
+    if limiter is not None and limiter.exhausted:
+        r.errors.append(f"调用数达到上限 run.plan_max_calls={limiter.limit}，"
+                        "之后的调用未发起")
+    messages = ([r.aborted] if r.aborted else []) + list(r.errors)
+    if not messages:
+        run_alert.clear()
+        return
+    unfinished = []
+    if r.l1_failed:
+        unfinished.append(f"L1 粗筛 {r.l1_failed}/{r.l1_selected} 条")
+    if r.aborted:
+        unfinished.append("L2 精读、回补与分级（未执行）")
+    elif r.l2_failed:
+        unfinished.append(f"L2 精读 {r.l2_failed}/{r.l2_selected} 条")
+    if any(message.startswith("回补") for message in r.errors):
+        unfinished.append("回补")
+    first = messages[0]
+    stage = ("L2 精读" if first is r.aborted or first.startswith("L2")
+             else "L1 粗筛" if first.startswith("L1") else "回补" if first.startswith("回补")
+             else "运行")
+    category = ("limit" if limiter is not None and limiter.exhausted
+                else run_alert.classify(first))
+    run_alert.record(category=category, reason=first, stage=stage,
+                     unfinished=unfinished or ["部分条目"], backend=backend_name)
+
+
 def run_once(
     echo: Echo, *, limit: int | None = None, no_fetch: bool = False, all_time: bool = False
 ) -> RunReport:
     """抓取 → L0 → L1 → L2 → 分级，写入当天 digest。持有 run 锁期间执行。
-    all_time：抓取不按 max_age_days 截断、L0 不排除超出时间窗的新条目（ADR 0016）。"""
+    all_time：抓取不按 max_age_days 截断、L0 不排除超出时间窗的新条目（ADR 0016）。
+
+    后端与其他 LLM 路径相同（ADR 0038），失败不切换后端；因 LLM 原因未完成时记入
+    run_alert（Web 显示提醒条），完整完成时清除。"""
+    from secondbrain import run_alert
+
     config.load_env()
     settings, fs, fetch_fs = _settings()
-    backend_name, backend = _backend(settings, fs)
+    try:
+        backend_name, backend, fs = select_backend(settings, fs)
+    except OpsError as exc:
+        run_alert.record(category=run_alert.classify(str(exc)), reason=str(exc), stage="启动",
+                         unfinished=list(RUN_STAGES), backend=config.llm_backend(settings))
+        raise
+    limiter = None
+    if backend_name == PLAN_BACKEND:
+        backend = limiter = CallLimit(backend, fs.run.plan_max_calls)
     with run_lock():
         profile_file, created = config.ensure_profile()
         if created:
@@ -188,9 +271,11 @@ def run_once(
             f"回补：粗筛 {r.backfill_screened} 条，选中 {r.backfill_picked} 条，"
             f"放入温故 {r.backfill_placed} 条"
         )
+    _settle_alert(r, limiter, backend_name)
     for error in r.errors:
         echo(f"  {FAIL} {error}")
-    echo(f"本次 LLM 调用 {r.calls} 次，估算费用 ${r.cost_usd:.4f}")
+    echo(f"本次 LLM 调用 {r.calls} 次，" + ("ChatGPT 套餐内（不按 token 计价）" if limiter
+                                         else f"估算费用 ${r.cost_usd:.4f}"))
     if r.aborted:
         echo(f"{FAIL} {r.aborted}")
         return r
@@ -216,16 +301,65 @@ class IngestSummary:
     errors: list[str] = field(default_factory=list)
     cached: list[int] = field(default_factory=list)
     items: list[dict] = field(default_factory=list)
+    # ChatGPT 套餐不按 token 计价（ADR 0036）：billing 为 "plan" 时 cost 恒为 0，看调用数与 token。
+    billing: str = "usd"
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    def cost_text(self) -> str:
+        if self.billing == "plan":
+            return (f"套餐内（不按 token 计价）：{self.calls} 次调用，输入 {self.prompt_tokens} / "
+                    f"输出 {self.completion_tokens} tokens")
+        return f"估算费用 ${self.cost:.4f}"
 
 
-def wiki_destination(settings, fs):
-    if settings.get("wiki_backend") != "chatgpt":
+PLAN_BACKEND = config.PLAN_LLM_BACKEND
+
+
+def llm_destination(settings, fs, model: str | None = None):
+    """所有 LLM 调用（sb run 的 L1 / L2、材料整理、知识同步、关联整理、速读、重整等）的后端，
+    唯一来源是 config.llm_backend（ADR 0038）。返回 (后端名, 调整后的 fs, ChatGPT 账号)。
+
+    选了 ChatGPT 套餐时 cheap 与 strong 用同一个模型（ADR 0032 的约定）；model 给出时按次覆盖，
+    须在当前账号的模型目录中。没有选 ChatGPT 时不接受 model。"""
+    if config.llm_backend(settings) != PLAN_BACKEND:
+        if model:
+            raise OpsError("--model 只用于 ChatGPT 套餐后端（设置中 llm.backend 为 chatgpt 时）")
         return config.llm_backend(settings), fs, ""
     from secondbrain.llm.chatgpt_auth import Accounts
 
-    account, model = Accounts().selection()
+    accounts = Accounts()
+    account, selected = accounts.selection()
+    if model:
+        profile = next((p for p in accounts.profiles() if p["id"] == account), None)
+        choices = [choice["id"] for choice in (profile or {}).get("models", [])]
+        if model not in choices:
+            raise OpsError(
+                f"模型 {model} 不在当前 ChatGPT 账号的模型目录中"
+                + (f"（可用：{'、'.join(choices)}）" if choices else "（目录为空）")
+                + "；可在本机 Web 设置中刷新模型列表"
+            )
+    model = model or selected
     llm = fs.llm.model_copy(update={"models": {"cheap": model, "strong": model}})
-    return "chatgpt", fs.model_copy(update={"llm": llm, "pricing": {}}), account
+    return PLAN_BACKEND, fs.model_copy(update={"llm": llm, "pricing": {}}), account
+
+
+def llm_backend_for(destination: str, settings, fs, account: str, *, override: bool = False):
+    """按 llm_destination 的结果构造后端；失败抛出 OpsError，不切换到其他后端。
+    ChatGPT 套餐经现有 Accounts 接口取账号（无人值守进程同样如此），不另读凭据。"""
+    if destination != PLAN_BACKEND:
+        return _backend(settings, fs)[1]
+    from secondbrain.llm.chatgpt import ChatGPTBackend
+    from secondbrain.llm.chatgpt_auth import Accounts
+
+    profile = next((p for p in Accounts().profiles() if p["id"] == account), None)
+    if not account or profile is None or not profile["connected"]:
+        raise OpsError("ChatGPT 账号未连接或凭据缺失：请在本机 Web 设置中连接并选择账号")
+    try:
+        return ChatGPTBackend(fs.llm, account, fs.llm.models["strong"], override=override)
+    except LLMError as exc:
+        raise OpsError(str(exc)) from exc
 
 
 def ingest_items(
@@ -234,18 +368,26 @@ def ingest_items(
     expected_models: dict[str, str] | None = None,
     publish: bool = False,
     expected_account: str | None = None,
+    model: str | None = None,
+    maintenance_hint: bool = True,
 ) -> IngestSummary:
-    """逐项复用已有模型流程与缓存，共享单次运行费用上限。"""
+    """逐项复用已有模型流程与缓存，共享单次运行费用上限。
+
+    maintenance_hint=False：调用方随后运行批次自动维护（auto_organize.after_ingest），
+    待关联提示由它给出，这里不再打印手动提示。
+
+    按设置的 LLM 后端（可为 ChatGPT 套餐，ADR 0038）运行，一次运行内所有调用（检索词、
+    相关性判定、整理）都走同一个后端；失败直接报错，不切换后端。"""
     from secondbrain.wiki.ingest import ingest_item, material_input_hash, promote_material
     from secondbrain.wiki.store import WikiError
 
     summary = IngestSummary()
     config.load_env()
     settings, fs, _ = _settings()
-    destination, fs, account_id = (
-        wiki_destination(settings, fs) if expected_backend is not None
-        else (config.llm_backend(settings), fs, "")
-    )
+    destination, fs, account_id = llm_destination(settings, fs, model)
+    plan = destination == PLAN_BACKEND
+    if plan:
+        summary.billing = "plan"
     if expected_backend is not None and expected_backend != destination:
         raise OpsError("模型后端已变更，请重新预览并确认")
     if expected_models is not None and expected_models != dict(fs.llm.models):
@@ -261,6 +403,9 @@ def ingest_items(
     conn = db.connect()
 
     def account(stage: str, usage: Usage) -> None:
+        summary.calls += 1
+        summary.prompt_tokens += usage.prompt_tokens if usage else 0
+        summary.completion_tokens += usage.completion_tokens if usage else 0
         summary.cost += record_call(
             conn, backend.name, stage, usage, datetime.now(UTC), fs.pricing, fs.pricing_schedule
         )
@@ -335,12 +480,8 @@ def ingest_items(
                 conn.commit()
             if backend is None:
                 try:
-                    if destination == "chatgpt":
-                        from secondbrain.llm.chatgpt import ChatGPTBackend
-
-                        backend = ChatGPTBackend(fs.llm, account_id, fs.llm.models["strong"])
-                    else:
-                        _, backend = _backend(settings, fs)
+                    backend = llm_backend_for(destination, settings, fs, account_id,
+                                              override=bool(model))
                 except (OpsError, LLMError) as exc:
                     fail(item, str(exc))
                     stop = "后端不可用，未尝试"
@@ -356,7 +497,11 @@ def ingest_items(
             except (LLMError, WikiError) as exc:
                 fail(item, str(exc))
                 continue
-            echo(f"{row['title']}：预估 ${estimate:.4f}")
+            if plan:
+                echo(f"{row['title']}：ChatGPT 套餐 / {backend.model_name('strong')}，"
+                     "不按 token 计价")
+            else:
+                echo(f"{row['title']}：预估 ${estimate:.4f}")
             if summary.cost + estimate > fs.run.max_cost_usd:
                 fail(item, f"预估费用超过上限 run.max_cost_usd=${fs.run.max_cost_usd}，停止")
                 stop = "费用预算约束，未尝试"
@@ -370,6 +515,7 @@ def ingest_items(
                 )
             except LLMError as exc:
                 if not getattr(exc, "accounted", False):
+                    summary.calls += 1
                     summary.cost += record_call(
                         conn, backend.name, getattr(exc, "stage", "WIKI"), exc.usage,
                         datetime.now(UTC), fs.pricing, fs.pricing_schedule,
@@ -391,12 +537,21 @@ def ingest_items(
             summary.updated += [s for s in result.updated if s not in summary.updated]
             echo(f"  新建：{', '.join(result.created) or '无'}")
             echo(f"  更新：{', '.join(result.updated) or '无'}")
+            if result.related:
+                echo(f"  参考已有页：{result.related['summary']}")
             for line in result.rejected:
                 echo(f"  {FAIL} 已拒绝：{line}")
-            echo(f"  费用 ${cost:.4f}")
+            echo(f"  费用 ${cost:.4f}" if not plan else "  费用：套餐内")
     finally:
         conn.close()
     summary.pages = len(wiki.pages)
+    if maintenance_hint and (summary.created or summary.updated):
+        from secondbrain.wiki.maintenance import hint
+
+        wiki.reload_pages()
+        message = hint(wiki)
+        if message:
+            echo(message)
     return summary
 
 
@@ -654,9 +809,10 @@ def deep_summary(item_id: int, echo: Echo, *, force: bool = False) -> SummaryOut
         if row["extract_method"] == NO_TRANSCRIPT or not (row["content"] or row["summary"]):
             raise OpsError("该条目没有正文（或视频没有字幕），无法速读")
         now = datetime.now(UTC)
+        name, backend, fs = select_backend(settings, fs)
         estimate = _peak_guard(estimate_summary_cost(len(row["content"] or ""), fs), fs, now)
-        echo(f"{row['title']}：预估 ${estimate:.4f}")
-        _, backend = _backend(settings, fs)
+        echo(f"{row['title']}：" + ("ChatGPT 套餐，不按 token 计价" if name == PLAN_BACKEND
+                                     else f"预估 ${estimate:.4f}"))
         profile_file, _ = config.ensure_profile()
         wiki = open_wiki(config.wiki_dir(), config.raw_dir())
         known = related_knowledge(wiki, [row], fs.l1.item_chars, fs.wiki.related_max_chars)
@@ -773,9 +929,11 @@ def prerequisites(item_id: int, echo: Echo, *, force: bool = False) -> PrereqRep
         need = missing if force else [e for e in missing if e.name not in cache]
         if need:
             now = datetime.now(UTC)
+            name, backend, fs = select_backend(settings, fs)
             estimate = _peak_guard(estimate_prereq_cost(len(need), fs), fs, now)
-            echo(f"为 {len(need)} 个知识点生成讲解：预估 ${estimate:.4f}")
-            _, backend = _backend(settings, fs)
+            echo(f"为 {len(need)} 个知识点生成讲解：" + (
+                "ChatGPT 套餐，不按 token 计价" if name == PLAN_BACKEND
+                else f"预估 ${estimate:.4f}"))
             needs = [{"name": e.name, "why": e.why} for e in need]
             try:
                 generated, usage = explain_prereqs(backend, row, needs)
@@ -862,7 +1020,7 @@ def ping() -> dict:
     name = config.llm_backend(settings)
     model = fs.llm.models["cheap"] if name != "fake" else "fake-cheap"
     try:
-        _, backend = _backend(settings, fs)
+        _, backend, fs = select_backend(settings, fs)
     except OpsError as exc:
         return {"ok": False, "backend": name, "model": model, "ms": 0, "error": str(exc)}
     start = time_mod.monotonic()
@@ -897,6 +1055,9 @@ def save_llm_choice(cheap: str, strong: str, backend: str) -> list[str]:
             raise OpsError(f"未知模型：{model}（应为价格表中的模型）")
     if backend not in config.KNOWN_LLM_BACKENDS:
         raise OpsError(f"未知后端：{backend}")
+    if (backend == PLAN_BACKEND
+            and config.configured_llm_backend(config.load_settings()) != PLAN_BACKEND):
+        raise OpsError("ChatGPT 套餐请在「ChatGPT 套餐」区连接账号并选择模型后启用")
     example = _example_llm()
     defaults = example.get("models") or {}
     user = config.user_settings()
@@ -909,6 +1070,8 @@ def save_llm_choice(cheap: str, strong: str, backend: str) -> list[str]:
         else:
             models[key] = value
         changes.append(f"{key} = {value}")
+    # 后端只有一个开关（llm.backend，ADR 0038）：旧键 wiki_backend 一并去掉。
+    user.pop(config.LEGACY_PLAN_KEY, None)
     if backend == (example.get("backend") or config.DEFAULT_LLM_BACKEND):
         llm.pop("backend", None)
     else:
@@ -926,6 +1089,7 @@ def reset_llm_choice() -> None:
     for key in ("cheap", "strong"):
         models.pop(key, None)
     llm.pop("backend", None)
+    user.pop(config.LEGACY_PLAN_KEY, None)
     _store_llm(user, llm, models)
 
 

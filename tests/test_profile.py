@@ -302,7 +302,7 @@ def test_profile_update_without_feedback_skips_llm(env: Path, monkeypatch: pytes
     def forbidden(*args, **kwargs):
         raise AssertionError("无反馈时不应创建 LLM 后端")
 
-    monkeypatch.setattr("secondbrain.cli.make_backend", forbidden)
+    monkeypatch.setattr("secondbrain.ops.make_backend", forbidden)
     result = runner.invoke(cli_app, ["profile", "update", "--dry-run"])
     assert result.exit_code == 0, result.output
     assert "无足够反馈，不提议修改" in result.output

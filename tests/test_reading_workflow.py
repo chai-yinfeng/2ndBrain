@@ -278,7 +278,8 @@ def test_changed_notes_body_and_force_recompile_but_stable_input_does_not(workfl
     assert len(backend.calls) > third_count
     force_count = len(backend.calls)
     ops.ingest_items([item_id, item_id], lambda _: None, force=True, include_notes=True)
-    assert len(backend.calls) == force_count + 1
+    # 同一材料只整理一次（另有检索词与相关性判定等 cheap 调用）
+    assert [call[1].__name__ for call in backend.calls[force_count:]].count("WikiPlan") == 1
     assert ops.material_notes(item_id) == "An updated personal conclusion."
 
 

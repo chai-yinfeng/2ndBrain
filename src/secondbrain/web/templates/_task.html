@@ -37,6 +37,14 @@
       {% for error in summary.errors %}<p class="refresh">{{ error }}</p>{% endfor %}
       <p class="meta">本次估算费用 ${{ "%.4f"|format(summary.cost) }}</p>
       {% for slug in summary.created + summary.updated %}<a href="/wiki/page/{{ slug }}">{{ wiki_title(slug) }}</a> {% endfor %}
+    {% elif kind == "wiki-organize" %}
+      {% if task.result.run_id %}
+      <p><a class="fb small" href="/wiki/organize?run={{ task.result.run_id }}#run">查看变更记录</a></p>
+      <p class="meta">自动写入 {{ task.result.added }} 条、撤除 {{ task.result.removed }} 条 · 可在变更记录中撤销或屏蔽</p>
+      {% else %}
+      {% if task.result.proposal_id %}<p><a class="fb small" href="/wiki/organize?id={{ task.result.proposal_id }}">查看提案并勾选写入</a></p>{% endif %}
+      <p class="meta">本次估算费用 ${{ "%.4f"|format(task.result.cost|default(0)) }} · 只生成提案，未修改知识库</p>
+      {% endif %}
     {% elif kind == "wiki-sync" %}
       {% with result=task.result %}{% include "_wiki_sync_result.html" %}{% endwith %}
     {% elif kind.startswith("rewrite-") %}

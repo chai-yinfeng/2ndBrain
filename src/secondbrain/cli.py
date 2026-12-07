@@ -15,7 +15,7 @@ from typing import Annotated
 import typer
 
 from secondbrain import __version__, config, db, ingest, schedule
-from secondbrain.llm.base import LLMError, make_backend
+from secondbrain.llm.base import LLMError
 from secondbrain.llm.usage import summarize
 from secondbrain.net import HttpClient
 from secondbrain.profile.loader import load_profile
@@ -42,6 +42,8 @@ app.add_typer(reading_app, name="reading")
 workspace_app = typer.Typer(help="停服后备份和恢复个人工作区。", no_args_is_help=True)
 app.add_typer(workspace_app, name="workspace")
 wiki_app.add_typer(rewrite_app, name="rewrite")
+topic_app = typer.Typer(help="主题页与页面的主题归属。", no_args_is_help=True)
+wiki_app.add_typer(topic_app, name="topic")
 
 OK, FAIL, WARN = "✓", "✗", "!"
 
@@ -949,6 +951,7 @@ def profile_update(
     ),
 ) -> None:
     """根据近期反馈，让 strong 模型提出 profile.md 修改提案，打印 unified diff。"""
+    from secondbrain import ops
     from secondbrain.llm.usage import record_call
     from secondbrain.profile.feedback import recent_feedback
     from secondbrain.profile.rewrite import generate_update, save_profile
@@ -967,10 +970,9 @@ def profile_update(
                 f"至少需要 {pers.min_feedback_for_update} 条）"
             )
             return
-        backend_name = config.llm_backend(settings)
         try:
-            backend = make_backend(backend_name, fs.llm, os.environ.get("DEEPSEEK_API_KEY"))
-        except LLMError as exc:
+            backend_name, backend, fs = ops.select_backend(settings, fs)
+        except ops.OpsError as exc:
             typer.echo(f"{FAIL} {exc}", err=True)
             raise typer.Exit(code=1) from exc
         path, created = config.ensure_profile()
@@ -1062,6 +1064,7 @@ def deep(
     force: bool = typer.Option(False, "--force", help="已有精读结果时仍重新精读"),
 ) -> None:
     """按需精读单条：长内容自动分块 map-reduce，视频要点带时间戳链接。"""
+    from secondbrain import ops
     from secondbrain.extract.transcript import key_point_link
     from secondbrain.pipeline.run import deep_one
 
@@ -1079,10 +1082,9 @@ def deep(
             typer.echo(f"{WARN} 已有精读结果（如需重新精读加 --force）：\n")
             _print_l2(existing, row["url"], key_point_link)
             return
-        backend_name = config.llm_backend(settings)
         try:
-            backend = make_backend(backend_name, fs.llm, os.environ.get("DEEPSEEK_API_KEY"))
-        except LLMError as exc:
+            _, backend, fs = ops.select_backend(settings, fs)
+        except ops.OpsError as exc:
             typer.echo(f"{FAIL} {exc}", err=True)
             raise typer.Exit(code=1) from exc
         profile_file, _ = config.ensure_profile()
@@ -1245,6 +1247,9 @@ def _open_wiki():
 @wiki_app.command("sync")
 def wiki_sync(
     apply: str | None = typer.Option(None, "--apply", help="确认应用预览token；省略则只读预览"),
+    model: str | None = typer.Option(
+        None, "--model", help="与 --apply 同用：ChatGPT 套餐后端下本次使用的模型"
+    ),
 ) -> None:
     """预览并显式同步材料变更；回收/恢复不删除个人内容。"""
     from secondbrain import ops
@@ -1253,11 +1258,11 @@ def wiki_sync(
 
     try:
         if apply is not None:
-            result = apply_sync(apply, typer.echo)
+            result = apply_sync(apply, typer.echo, model=model)
             typer.echo(
                 f"新建 {len(result['created'])} 页，更新 {len(result['updated'])} 页，"
                 f"撤下 {len(result['withdrawn'])} 页，待复核 {len(result['review'])} 页，"
-                f"恢复 {len(result['restored'])} 页；估算费用 ${result['cost']:.4f}"
+                f"恢复 {len(result['restored'])} 页；{result['cost_text']}"
             )
             for error in result["errors"]:
                 typer.echo(error, err=True)
@@ -1284,6 +1289,7 @@ def wiki_reindex() -> None:
     """从同一 vault 的 Markdown 重建目录；图谱与反向链接实时派生。"""
     from secondbrain.wiki.classification import sync_material_kinds
     from secondbrain.wiki.graph import build_graph
+    from secondbrain.wiki.topics import sync_topic_members
 
     wiki = _open_wiki()
     conn = db.connect()
@@ -1291,6 +1297,7 @@ def wiki_reindex() -> None:
         sync_material_kinds(wiki, conn)
     finally:
         conn.close()
+    sync_topic_members(wiki)
     wiki.rebuild_index()
     graph = build_graph(wiki)
     typer.echo(f"已重新索引：{len(graph['nodes'])} 页，{len(graph['edges'])} 条页面链接")
@@ -1314,6 +1321,42 @@ def wiki_show(name: str) -> None:
     for key, label in (("missing", "缺失"), ("ambiguous", "歧义")):
         if connections[key]:
             typer.echo(f"{label}：" + "、".join(connections[key]))
+
+
+@wiki_app.command("search")
+def wiki_search(
+    query: str | None = typer.Argument(None, help="检索词，空白分隔，各词之间为“或”"),
+    limit: int | None = typer.Option(
+        None, "--limit", help="最多显示的页数（默认 wiki.related_pages）"
+    ),
+    rebuild: bool = typer.Option(False, "--rebuild", help="先丢弃并全量重建检索索引"),
+) -> None:
+    """库内检索（只读知识页，不调用模型）：直接命中，并沿主题与有依据链接扩展。"""
+    from secondbrain.wiki import search
+    from secondbrain.wiki.organize import load_wiki
+
+    if query is None and not rebuild:
+        raise typer.BadParameter("请给出检索词，或使用 --rebuild 重建索引")
+    wiki = load_wiki()
+    if rebuild:
+        count = search.rebuild_index(wiki)
+        typer.echo(f"已重建检索索引：{count} 页（{search.index_path()}）")
+    if query is None:
+        return
+    if limit is None:
+        limit = _load_pipeline_settings()[1].wiki.related_pages
+    result = search.search(wiki, search.query_terms(query), limit)
+    typer.echo(f"检索词：{'、'.join(result.terms)}")
+    typer.echo(f"来源：{result.summary_line()}")
+    for i, hit in enumerate(result.hits, 1):
+        rank = f"，rank {hit.rank:.2f}" if hit.rank is not None else ""
+        typer.echo(f"\n{i}. {hit.page.title}（{hit.page.slug}）· {'、'.join(hit.sources)}{rank}")
+        if hit.page.meta.get("summary"):
+            typer.echo(f"   摘要：{_flat(str(hit.page.meta['summary']))}")
+        if hit.snippet:
+            typer.echo(f"   片段：{hit.snippet}")
+    if not result.hits:
+        typer.echo("没有命中的页面")
 
 
 @wiki_app.command("graph")
@@ -1366,8 +1409,14 @@ def wiki_ingest(
     include_notes: bool = typer.Option(
         False, "--include-notes", help="允许将个人学习记录发送给模型"
     ),
+    model: str | None = typer.Option(
+        None, "--model", help="ChatGPT 套餐后端下本次使用的模型（须在账号模型目录中）"
+    ),
 ) -> None:
-    """显式调用模型整理知识；默认不发送独立的个人学习记录。"""
+    """显式调用模型整理知识；默认不发送独立的个人学习记录。
+
+    走设置中的 LLM 后端（llm.backend，所有 LLM 路径共用；选了 ChatGPT 套餐时用套餐，
+    失败不切换后端）。"""
     from secondbrain import ops
     from secondbrain.wiki.ingest import pending_items
 
@@ -1389,11 +1438,16 @@ def wiki_ingest(
     try:
         summary = ops.ingest_items(
             ids, typer.echo, force=force, include_notes=include_notes, require_read=pending,
+            model=model, maintenance_hint=False,
         )
     except ops.OpsError as exc:
         typer.echo(f"{FAIL} {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    typer.echo(f"\n合计估算费用 ${summary.cost:.4f}；wiki 现有 {summary.pages} 个页面")
+    typer.echo(f"\n合计{summary.cost_text()}；wiki 现有 {summary.pages} 个页面")
+    if summary.created or summary.updated:
+        from secondbrain.wiki.auto_organize import after_ingest
+
+        after_ingest(typer.echo, model=model)
     if summary.failures:
         raise typer.Exit(code=1)
 
@@ -1403,6 +1457,7 @@ def wiki_lint(
     use_llm: bool = typer.Option(False, "--llm", help="另用 cheap 模型检查可能矛盾的说法"),
 ) -> None:
     """检查断链 / 缺失页面、孤立页、frontmatter 缺字段、index 不一致。只报告，不修改。"""
+    from secondbrain import ops
     from secondbrain.wiki.lint import lint, llm_contradictions, report_sections
 
     wiki = _open_wiki()
@@ -1413,9 +1468,7 @@ def wiki_lint(
         config.load_env()
         settings, fs, _ = _load_pipeline_settings()
         try:
-            backend = make_backend(
-                config.llm_backend(settings), fs.llm, os.environ.get("DEEPSEEK_API_KEY")
-            )
+            _, backend, fs = ops.select_backend(settings, fs)
             findings = llm_contradictions(wiki, backend)
             sections.append(
                 (
@@ -1423,7 +1476,7 @@ def wiki_lint(
                     [f"{', '.join(i.pages)}：{i.description}" for i in findings.issues],
                 )
             )
-        except LLMError as exc:
+        except (LLMError, ops.OpsError) as exc:
             typer.echo(f"{FAIL} LLM 检查失败：{exc}")
     for title, lines in sections:
         typer.echo(f"\n## {title}（{len(lines)}）")
@@ -1612,3 +1665,582 @@ def wiki_kind(page: str, kind: str) -> None:
     except (WikiError, ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo("知识页类别已更新；正文和链接保持不变")
+
+
+@topic_app.command("create")
+def wiki_topic_create(
+    slug: str,
+    title: str = typer.Option(..., "--title", help="主题标题"),
+    summary: str = typer.Option("", "--summary", help="一行摘要，写入 index.md"),
+) -> None:
+    """新建人工主题页（含空的成员清单小节）；不调用模型。"""
+    from secondbrain.wiki.store import WikiError
+    from secondbrain.wiki.topics import create_topic
+
+    try:
+        page = create_topic(_open_wiki(), slug, title, summary)
+    except (WikiError, ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"已新建主题：{page.slug} · {page.title}")
+
+
+@topic_app.command("set")
+def wiki_topic_set(
+    page: str,
+    topics: Annotated[list[str], typer.Argument(help="一个或多个主题页名称或稳定 ID")],
+) -> None:
+    """覆盖该页的主题列表；只改 frontmatter，再重建主题页成员清单与目录。"""
+    from secondbrain.wiki.store import WikiError
+    from secondbrain.wiki.topics import set_topics
+
+    try:
+        result = set_topics(_open_wiki(), page, topics)
+    except (WikiError, ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{page} 的主题：" + "、".join(result))
+
+
+@topic_app.command("clear")
+def wiki_topic_clear(page: str) -> None:
+    """移除该页的全部主题归属。"""
+    from secondbrain.wiki.store import WikiError
+    from secondbrain.wiki.topics import set_topics
+
+    try:
+        set_topics(_open_wiki(), page, [])
+    except (WikiError, ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"已移除 {page} 的主题归属")
+
+
+@topic_app.command("list")
+def wiki_topic_list() -> None:
+    """列出主题及成员数，以及未归入任何主题的可见页面数量。"""
+    from secondbrain.wiki.topics import page_topics, topic_members
+
+    wiki = _open_wiki()
+    topics = sorted(
+        (page for page in wiki.pages.values() if page.type == "topic" and page.is_visible),
+        key=lambda page: (page.title.casefold(), page.slug),
+    )
+    for topic in topics:
+        typer.echo(f"{topic.slug} · {topic.title} · {len(topic_members(wiki, topic))} 个页面")
+    if not topics:
+        typer.echo("暂无主题页；可用 sb wiki topic create 新建。")
+    unassigned = sum(
+        1 for page in wiki.pages.values()
+        if page.is_visible and page.type != "topic" and not page_topics(wiki, page)
+    )
+    typer.echo(f"未归入任何主题：{unassigned} 个页面")
+
+
+def _print_organize(proposal: dict) -> None:
+    titles = proposal.get("titles") or {}
+
+    samples = proposal.get("samples") or 1
+
+    def name(slug: str) -> str:
+        return f"{titles[slug]}（{slug}）" if slug in titles else slug
+
+    def support(value: int | None) -> str:
+        """支持度：出现在几份样本中；未在全部样本中出现的标为不稳定。"""
+        if samples == 1 or value is None:
+            return ""
+        return f"（{value}/{samples}{'，不稳定' if value < samples else ''}）"
+
+    typer.echo(f"提案 {proposal['id']} · {proposal.get('status')} · {proposal.get('summary', '')}")
+    if proposal.get("mode") == "batch":
+        typer.echo(
+            f"批次维护：{len(proposal.get('scope') or {})} 个待关联页"
+            f"（连同本批新归属的页面共 {len(proposal.get('focus') or [])} 页参与后续步骤）"
+        )
+    if samples > 1:
+        typer.echo(
+            f"{samples} 份样本合并：主题以第 {proposal.get('base_sample', 0) + 1} 份为基准；"
+            "括号内为支持度（出现在几份样本中），未在全部样本中出现的标为“不稳定”，仍可勾选"
+        )
+    typer.echo(f"\n## 主题及成员（{len(proposal['topics'])}）")
+    for topic in proposal["topics"]:
+        label = name(topic["slug"]) if topic["slug"] in titles else (
+            f"新建《{topic['title']}》（{topic['slug']}）"
+        )
+        values = topic.get("support") or {}
+        bridged = set(topic.get("bridged") or [])
+        typer.echo(f"[{topic['id']}] {label}：" + "、".join(
+            name(m) + ("［双主题归属］" if m in bridged else "") + support(values.get(m))
+            for m in topic["members"]
+        ))
+        for member, reason in (topic.get("reasons") or {}).items():
+            if reason:
+                typer.echo(f"    {name(member)}：{reason}")
+    typer.echo(f"\n## 建议链接（{len(proposal['links'])}）")
+    for link in proposal["links"]:
+        typer.echo(
+            f"[{link['id']}] {name(link['source'])} → {name(link['target'])}"
+            f"{support(link.get('support'))}：{link['reason']}"
+        )
+    typer.echo(f"\n## 疑似重复（{len(proposal['merges'])}，只提示，不合并）")
+    for merge in proposal["merges"]:
+        typer.echo(
+            f"[{merge['id']}] 保留 {name(merge['keep'])}；疑似重复 "
+            + "、".join(name(slug) for slug in merge["duplicates"])
+            + f"{support(merge.get('support'))}：{merge['reason']}"
+        )
+    for line in proposal.get("dropped") or []:
+        typer.echo(f"{FAIL} 解析时丢弃：{line}")
+    candidates = proposal.get("merge_candidates") or []
+    if candidates:
+        typer.echo(f"\n## 重复候选与判定（{len(candidates)}）")
+        verdicts = {True: "重复", False: "不重复", None: "未判定"}
+        for candidate in candidates:
+            typer.echo(
+                f"[{candidate['id']}] {name(candidate['a'])} ↔ {name(candidate['b'])}"
+                f"（{'、'.join(candidate['signals'])}）：{verdicts[candidate.get('verdict')]}"
+                + (f"，{candidate['reason']}" if candidate.get("reason") else "")
+            )
+    if "bridge_candidates" in proposal:
+        from secondbrain.wiki.organize_metrics import link_origins
+
+        origins = link_origins(proposal)
+        typer.echo(
+            "\n## 链接来源：" + "、".join(f"{stage} {count}" for stage, count in origins.items())
+        )
+        evidence = proposal["bridge_candidates"]
+        kinds = {"mutual_mention": "互相提及", "mention": "单向提及", "search": "检索命中",
+                 "shared_source": "仅共同来源"}
+        by_kind = {label: sum(1 for c in evidence if c["kind"] == kind)
+                   for kind, label in kinds.items()}
+        typer.echo(
+            f"## 证据候选与判定（{len(evidence)}："
+            + "、".join(f"{label} {count}" for label, count in by_kind.items())
+            + f"；判为链接 {sum(1 for c in evidence if c.get('verdict'))}）"
+        )
+        verdicts = {True: "链接", False: "不链接", None: "未判定"}
+        for candidate in evidence:
+            typer.echo(
+                f"[{candidate['id']}] {name(candidate['a'])} ↔ {name(candidate['b'])}"
+                f"（{kinds[candidate['kind']]}）：{verdicts[candidate.get('verdict')]}"
+                + (support(candidate.get("support")) if candidate.get("verdict") else "")
+                + (f"，{candidate['reason']}" if candidate.get("reason") else "")
+            )
+            for item in candidate["evidence"]:
+                typer.echo(f"    证据 {item['type']}：{item['text']}")
+        empty = [p["pair"] for p in proposal.get("evidence_pairs") or [] if not p["candidates"]]
+        if empty:
+            typer.echo(
+                f"无证据候选的主题对（{len(empty)}）：" + "、".join(f"{a} × {b}" for a, b in empty)
+            )
+    memberships = proposal.get("membership_candidates") or []
+    if memberships:
+        typer.echo(f"\n## 双主题归属候选与判定（{len(memberships)}）")
+        verdicts = {True: "归入", False: "不归入", None: "未判定"}
+        for entry in memberships:
+            typer.echo(
+                f"[{entry['id']}] {name(entry['page'])} 也归入 {name(entry['topic'])}："
+                f"{verdicts[entry.get('verdict')]}"
+                + (support(entry.get("support")) if entry.get("verdict") else "")
+                + (f"，{entry['reason']}" if entry.get("reason") else "")
+            )
+            for item in entry["evidence"]:
+                typer.echo(f"    关联 {name(item['member'])}：{item['reason']}")
+    rejected = proposal.get("rejected") or []
+    if rejected:
+        typer.echo(f"\n## 代码校验丢弃（{len(rejected)}）")
+        counts: dict[str, int] = {}
+        for entry in rejected:
+            key = f"{entry['stage']} · {entry.get('kind', '')} · {entry['reason']}"
+            counts[key] = counts.get(key, 0) + 1
+        for key, count in sorted(counts.items()):
+            typer.echo(f"  {count} × {key}")
+    for entry in proposal.get("adjusted") or []:
+        typer.echo(f"代码调整 {entry['item']}：{entry['reason']}")
+    for entry in proposal.get("skipped") or []:
+        typer.echo(f"{FAIL} 未完成 {entry['stage']} {entry['key']}：{entry['reason']}")
+    stages = proposal.get("stages") or []
+    if stages:
+        from secondbrain.wiki.organize import cost_text
+
+        plan = proposal.get("billing") == "plan"
+        typer.echo(f"\n## 调用（{proposal.get('backend')} / {proposal.get('model')}）")
+        for stage in stages:
+            tokens = (f"输入 {stage.get('prompt_tokens', 0)} / 输出 "
+                      f"{stage.get('completion_tokens', 0)} tokens")
+            typer.echo(
+                f"  {stage['title']}：{stage['calls']} 次（失败 {stage['errors']}），"
+                + (f"套餐内，{tokens}" if plan else f"${stage['cost']:.4f}，{tokens}")
+                + f"，{stage['seconds']} 秒"
+            )
+        typer.echo(
+            f"  合计 {proposal.get('calls')} 次，{cost_text(proposal)}，"
+            f"{proposal.get('seconds')} 秒"
+        )
+
+
+def _print_organize_metrics(proposal: dict | None = None) -> None:
+    from secondbrain.wiki.organize import load_wiki
+    from secondbrain.wiki.organize_metrics import (
+        batch_outliers,
+        metrics,
+        metrics_lines,
+        outlier_lines,
+        outliers,
+        proposal_state,
+        support_counts,
+        vault_state,
+    )
+
+    state = vault_state(load_wiki())
+    titles = {slug: node["title"] for slug, node in state["nodes"].items()}
+    if proposal is None:
+        typer.echo("## 当前知识库指标")
+        lines = metrics_lines(metrics(state))
+        report = outliers(state)
+    else:
+        typer.echo("\n## 指标：当前 → 全部写入后预期")
+        if proposal.get("status") == "applied":
+            typer.echo("（该提案已写入，当前值已包含其结果）")
+        expected = proposal_state(state, proposal)
+        lines = metrics_lines(metrics(state), metrics(expected))
+        report = outliers(expected)
+        if proposal.get("mode") == "batch":
+            report = batch_outliers(report, proposal, expected)
+        titles |= {slug: node["title"] for slug, node in expected["nodes"].items()}
+        counts = support_counts(proposal)
+        if (proposal.get("samples") or 1) > 1 and counts:
+            typer.echo("  支持度分布：" + "；".join(
+                f"{kind} " + "、".join(f"{key} {n}" for key, n in sorted(
+                    values.items(), key=lambda item: -int(item[0].split("/")[0])))
+                for kind, values in counts.items()
+            ))
+    for line in lines:
+        typer.echo(f"  {line}")
+    scope = "，只列本批相关" if proposal is not None and proposal.get("mode") == "batch" else ""
+    typer.echo(f"\n## 待看（离群提示，只列出，不处理{scope}）" + ("" if report else "：无"))
+    for line in outlier_lines(report, titles):
+        typer.echo(f"  {line}")
+
+
+def _export_organize(proposal: dict, path: Path) -> None:
+    from secondbrain.wiki.organize import load_wiki
+    from secondbrain.wiki.organize_metrics import export_proposal, vault_state
+
+    data = export_proposal(proposal, vault_state(load_wiki()))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1, default=sorted),
+                    encoding="utf-8")
+    typer.echo(f"已导出提案 {proposal['id']} 到 {path}")
+
+
+def _print_organize_compare(paths: list[Path], export: Path | None) -> None:
+    from secondbrain.wiki.organize_metrics import compare_proposals
+
+    try:
+        items = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(f"无法读取导出文件：{exc}") from exc
+    result = compare_proposals(items)
+    for index, meta in enumerate(result["proposals"]):
+        cost = ("套餐内" if meta["billing"] == "plan" else f"${meta['cost'] or 0:.4f}")
+        typer.echo(
+            f"[{index}] {paths[index].name} · {meta['backend']} / {meta['model']} · "
+            f"{meta['mode'] or 'full'} · {meta['samples']} 份样本 · {meta['calls']} 次调用 · "
+            f"{cost} · 输入 {meta['prompt_tokens']} / 输出 {meta['completion_tokens']} tokens · "
+            f"{meta['seconds']} 秒"
+        )
+
+    def pairs(title: str, block: dict) -> None:
+        typer.echo(f"\n## {title}（各份数量 {block['counts']}）")
+        for entry in block["pairwise"]:
+            typer.echo(f"  [{entry['a']}] × [{entry['b']}]：共有 {entry['shared']}，"
+                       f"Jaccard {entry['jaccard']}")
+
+    pairs("主题归属（页面, 主题）", result["assignments"])
+    pairs("同主题页面对（与主题命名无关）", result["co_members"])
+    links = result["links"]
+    pairs("链接", links)
+    typer.echo(f"  并集 {len(links['union'])}，交集 {len(links['intersection'])}")
+    for origin, block in result["links_by_origin"].items():
+        typer.echo(f"  来源 {origin}：各份 {block['counts']}，并集 {len(block['union'])}，"
+                   f"交集 {len(block['intersection'])}")
+    evidence = result["evidence"]
+    typer.echo(f"\n## 证据判定（候选 {evidence['candidates']}，判定不同 "
+               f"{len(evidence['differing'])}）")
+    labels = {True: "链接", False: "不链接", None: "无"}
+    for entry in evidence["differing"]:
+        typer.echo(f"  {' ↔ '.join(entry['pair'])}："
+                   + " / ".join(labels[v] for v in entry["verdicts"]))
+    if export is not None:
+        export.parent.mkdir(parents=True, exist_ok=True)
+        export.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+        typer.echo(f"\n已写入对照结果 {export}")
+
+
+def _print_auto_run(run: dict) -> None:
+    from secondbrain.wiki import auto_organize
+
+    record = run["record"]
+    kinds = {"auto_full": "全库自动重整", "auto_batch": "批次自动维护", "undo": "撤销",
+             "block": "屏蔽"}
+    kind = kinds.get(run["kind"], run["kind"])
+    typer.echo(f"{run['id']} · {auto_organize.run_time(run)} · {kind} · {run['status']}"
+               + (f" · {run['backend']} / {run['model']}" if run.get("backend") else ""))
+    if record.get("undone_by"):
+        typer.echo(f"已被撤销：{record['undone_by']}")
+    if record.get("undoes"):
+        typer.echo(f"撤销的批次：{record['undoes']}")
+    if "calls" in record:
+        price = (f"套餐内（输入 {record['prompt_tokens']} / 输出 {record['completion_tokens']} "
+                 "tokens）" if record.get("billing") == "plan" else f"${record['cost']:.4f}")
+        typer.echo(f"{record['calls']} 次调用，{price}，{record['seconds']} 秒；"
+                   f"{record.get('samples', '-')} 份样本")
+    if record.get("error"):
+        typer.echo(f"{FAIL} 失败：{record['error']}")
+    status = {entry["id"]: entry["status"] for entry in run.get("entries") or []}
+
+    def section(title: str, rows: list[str]) -> None:
+        if rows:
+            typer.echo(f"\n## {title}（{len(rows)}）")
+            for row in rows:
+                typer.echo(f"  {row}")
+
+    section("新建主题", [f"[[{slug}]]" for slug in record.get("created_topics") or []])
+    section("新增", [
+        f"#{e['entry']} [{status.get(e['entry'], '')}] "
+        + (f"[[{e['page']}]] 归入 [[{e['target']}]]" if e["kind"] == "membership"
+           else f"[[{e['page']}]] → [[{e['target']}]]")
+        + f"（{e['support']}/{record.get('samples')}）依据《{e['quote_page']}》：{e['quote'][:80]}"
+        for e in record.get("added") or []])
+    section("撤除", [f"#{e['entry']} [[{e['page']}]] → [[{e['target']}]]：{e['reason']}"
+                    for e in record.get("removed") or []])
+    section("保留", [f"#{e['entry']} [[{e['page']}]] → [[{e['target']}]]：{e['reason']}"
+                    for e in record.get("kept") or []])
+    section("按人写的对待", [f"#{e['entry']} [[{e['page']}]] → [[{e['target']}]]：{e['reason']}"
+                          for e in record.get("human") or []])
+    section("被核对拦下", [f"[{e['check']}] [[{e['page']}]] → [[{e['target']}]]：{e['reason']}"
+                         for e in record.get("rejected") or []])
+    section("待定", [f"[{e['check']}] [[{e['page']}]] → [[{e['target']}]]：{e['reason']}"
+                    for e in record.get("pending") or []])
+    section("冲突", [f"{e.get('page') or e.get('slug')}：{e['reason']}"
+                    for e in record.get("conflicts") or []])
+    section("疑似重复（只提示）", [
+        f"[[{m['keep']}]] ≈ " + "、".join(f"[[{d}]]" for d in m["duplicates"])
+        + f"：{m.get('reason', '')}" for m in record.get("merges") or []])
+    section("空主题（保留页面）", [f"[[{slug}]]" for slug in record.get("empty_topics") or []])
+    section("未创建的候选主题", [f"{e['slug']}（{e['title']}）：{e['reason']}"
+                            for e in record.get("uncreated_topics") or []])
+    section("生成阶段校验拒绝", [f"{reason}：{count}" for reason, count in
+                              sorted((record.get("generation_rejected") or {}).items())])
+    section("未完成", [f"{e.get('stage', '')} {e.get('key', '')}：{e['reason']}"
+                     for e in record.get("skipped") or []])
+    section("说明", list(record.get("notes") or []))
+
+
+def _organize_auto_commands(auto: bool, batch: bool, samples: int | None, model: str | None,
+                            yes: bool, log: bool, run_id: str | None, undo: str | None,
+                            block_entry: int | None) -> None:
+    """自动关联整理与其变更记录、撤销、屏蔽（ADR 0037）。"""
+    from secondbrain.wiki import auto_organize, maintenance, organize
+
+    try:
+        if log:
+            runs = auto_organize.list_runs()
+            for run in runs:
+                record = run["record"]
+                typer.echo(
+                    f"{run['id']} · {auto_organize.run_time(run)} · {run['kind']} · "
+                    f"{run['status']} · 新增 {len(record.get('added') or [])} / 撤除 "
+                    f"{len(record.get('removed') or [])} / 待定 {len(record.get('pending') or [])}"
+                    f" / 拦下 {len(record.get('rejected') or [])}"
+                    + (" · 已撤销" if record.get("undone_by") else "")
+                )
+            if not runs:
+                typer.echo("还没有自动整理的变更记录")
+            return
+        if run_id:
+            _print_auto_run(auto_organize.get_run(run_id))
+            return
+        if undo:
+            result = auto_organize.undo(undo, typer.echo)
+            for entry in result["conflicts"]:
+                typer.echo(f"  未撤销 #{entry['entry']} {entry['page']} → {entry['target']}："
+                           f"{entry['reason']}")
+            for note in result["notes"]:
+                typer.echo(f"  {note}")
+            return
+        if block_entry is not None:
+            auto_organize.block(block_entry, typer.echo)
+            return
+        samples = organize.default_samples(samples, batch, auto=True)
+        if samples < 2:
+            raise organize.OrganizeError(auto_organize.SINGLE_SAMPLE)
+        if batch:
+            wiki = organize.load_wiki()
+            auto_organize.check_batch(wiki)
+            if not maintenance.pending(wiki):
+                typer.echo("没有待关联页面：上次维护之后没有新增或改动的页面，未调用模型")
+                return
+        info = organize.estimate(samples, batch=batch, model=model, auto=True)
+        limit = (f"ChatGPT 套餐内，{info['samples']} 份样本合计调用上限 {info['max_calls']} 次"
+                 "（wiki.plan_max_calls）" if info["billing"] == "plan"
+                 else f"第一步预估 ${info['estimate']:.4f}（单次上限 ${info['max_cost']}）")
+        typer.echo(f"自动关联整理（{'批次' if batch else '全库'}，{samples} 份样本）："
+                   f"{info['backend']} / {info['model']}；{limit}")
+        typer.echo(info["note"])
+        typer.echo("之后对全部样本都提出的条目做独立复核（发送相关页面去掉个人笔记与关系陈述"
+                   "小节的正文，按 wiki.organize_max_chars 分批），依据原文由代码核对；全部通过"
+                   "才直接写入，不再生成待勾选的提案。样本不一致等待定条目不写入，记入变更记录，"
+                   "相关页面内容变化或全库自动重整时重新判定。"
+                   "写入可用 sb wiki organize --log 查看、--undo 撤销、--block 屏蔽。")
+        if not yes and not typer.confirm("开始自动关联整理？", default=False):
+            typer.echo("已取消，未调用模型")
+            return
+        result = auto_organize.run_auto(typer.echo, samples, batch=batch, model=model)
+        _print_auto_run(auto_organize.get_run(result["id"]))
+    except organize.OrganizeError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@wiki_app.command("organize")
+def wiki_organize(
+    show: str | None = typer.Option(None, "--show", help="查看已保存的提案（不调用模型）"),
+    apply: str | None = typer.Option(None, "--apply", help="确认写入该提案的所选条目"),
+    delete: str | None = typer.Option(None, "--delete", help="删除该提案"),
+    dismiss: str | None = typer.Option(
+        None, "--dismiss", help="驳回该提案：不写入，范围内页面记为已维护"
+    ),
+    batch: bool = typer.Option(
+        False, "--batch", help="批次维护：只为待关联页（上次维护后新增或改动）生成提案"
+    ),
+    mark_maintained: bool = typer.Option(
+        False, "--mark-maintained", help="把当前全部页面记为已维护（不调用模型）"
+    ),
+    list_all: bool = typer.Option(False, "--list", help="列出已保存的提案"),
+    show_metrics: bool = typer.Option(
+        False, "--metrics", help="只看当前知识库的关联指标（不调用模型）"
+    ),
+    select_all: bool = typer.Option(False, "--all", help="与 --apply 同用：写入全部主题与链接"),
+    topics: Annotated[
+        list[str] | None, typer.Option("--topics", help="与 --apply 同用：主题条目 ID，如 t0")
+    ] = None,
+    links: Annotated[
+        list[str] | None, typer.Option("--links", help="与 --apply 同用：链接条目 ID，如 l0")
+    ] = None,
+    yes: bool = typer.Option(False, "--yes", help="预览时跳过费用确认"),
+    samples: int | None = typer.Option(
+        None, "--samples", min=1,
+        help="预览时对同一输入独立生成几份样本并合并（显示支持度）；默认批次维护 3、全库重整 1",
+    ),
+    model: str | None = typer.Option(
+        None, "--model", help="预览时：ChatGPT 套餐后端下本次使用的模型（须在账号模型目录中）"
+    ),
+    export: Annotated[
+        Path | None,
+        typer.Option("--json", help="与 --show、预览或 --compare 同用：导出到该路径（JSON）"),
+    ] = None,
+    compare: Annotated[
+        list[Path] | None,
+        typer.Option("--compare", help="离线对照多份导出的提案（重复使用本选项，不调用模型）"),
+    ] = None,
+    auto: bool = typer.Option(
+        False, "--auto",
+        help="自动模式：多样本一致、独立复核、依据原文核对都通过的条目直接写入（可撤销）",
+    ),
+    log: bool = typer.Option(False, "--log", help="列出自动整理的变更记录"),
+    run_id: str | None = typer.Option(None, "--run", help="查看一条变更记录的明细"),
+    undo: str | None = typer.Option(None, "--undo", help="整批撤销一次自动整理"),
+    block_entry: int | None = typer.Option(
+        None, "--block", help="屏蔽一条机器写入（来源记录编号）：撤除并设为禁止关联"
+    ),
+) -> None:
+    """关联整理：预览（分步调用模型生成一份提案）→ 勾选 → 确认写入；疑似重复只提示。
+
+    默认全库重整；--batch 只处理待关联页（ADR 0035）。知识整理后端为 ChatGPT 套餐时
+    整个预览都用套餐（--model 可按次指定模型），失败直接报错，不切换后端（ADR 0036）。"""
+    from secondbrain.wiki import organize
+
+    if compare:
+        _print_organize_compare(compare, export)
+        return
+
+    actions = [bool(show), bool(apply), bool(delete), bool(dismiss), list_all, show_metrics,
+               mark_maintained, log, bool(run_id), bool(undo), block_entry is not None]
+    if sum(actions) > 1:
+        raise typer.BadParameter(
+            "--show / --apply / --delete / --dismiss / --list / --metrics / --mark-maintained / "
+            "--log / --run / --undo / --block 只能选一个"
+        )
+    if (batch or auto) and any(actions):
+        raise typer.BadParameter("--batch / --auto 只用于生成提案或自动整理")
+    if log or run_id or undo or block_entry is not None or auto:
+        _organize_auto_commands(auto, batch, samples, model, yes, log, run_id, undo, block_entry)
+        return
+    try:
+        if mark_maintained:
+            count = organize.mark_maintained()
+            typer.echo(f"已把当前 {count} 个页面记为已维护")
+            return
+        if dismiss:
+            count = organize.dismiss(dismiss)
+            typer.echo(
+                f"已驳回提案 {dismiss}；{count} 个页面记为已维护（预览后又改动的页面仍待关联）"
+            )
+            return
+        if show_metrics:
+            _print_organize_metrics()
+            return
+        if show:
+            proposal = organize.get_proposal(show)
+            if export is not None:
+                _export_organize(proposal, export)
+            _print_organize(proposal)
+            if proposal.get("status") == "proposed" and organize.is_stale(proposal):
+                typer.echo("知识库在预览后已变化；该提案不能再写入，请重新预览。")
+            _print_organize_metrics(proposal)
+            return
+        if delete:
+            organize.delete_proposal(delete)
+            typer.echo(f"已删除提案 {delete}")
+            return
+        if list_all:
+            for item in organize.list_proposals():
+                typer.echo(
+                    f"{item['id']} · {item['created_at']} · {item['status']} · "
+                    f"{'批次' if item['mode'] == 'batch' else '全库'} · "
+                    f"{item['topics']} 主题 / {item['links']} 链接 / {item['merges']} 重复"
+                )
+            return
+        if apply:
+            chosen = [*(topics or []), *(links or [])]
+            if select_all == bool(chosen):
+                raise typer.BadParameter("请用 --all，或用 --topics / --links 指定条目（二选一）")
+            result = organize.apply(apply, None if select_all else chosen, typer.echo)
+            for entry in result["skipped"]:
+                typer.echo(f"  跳过 {entry['id']}：{entry['reason']}")
+            for entry in result["conflicts"]:
+                typer.echo(f"  {FAIL} 未处理 {entry['slug']}（页面已变化）：{entry['reason']}")
+            if result["conflicts"]:
+                raise typer.Exit(code=1)
+            return
+        info = organize.estimate(samples, batch=batch, model=model)
+        scope = (f"{info['pages']} 个待关联页与已有主题" if batch
+                 else f"{info['pages']} 个可见页面")
+        limit = (f"ChatGPT 套餐内，不按 token 计价；{info['samples']} 份样本合计调用上限 "
+                 f"{info['max_calls']} 次（wiki.plan_max_calls）" if info["billing"] == "plan"
+                 else f"预估上限 ${info['estimate']:.4f}（单次上限 ${info['max_cost']}）")
+        typer.echo(
+            f"将把 {scope}的目录（约 {info['chars']} 字符，不含正文和个人笔记）"
+            f"发送到 {info['backend']} / {info['model']}；{limit}"
+        )
+        typer.echo(info["note"])
+        if not yes and not typer.confirm("生成关联整理提案？", default=False):
+            typer.echo("已取消，未调用模型")
+            return
+        proposal = organize.preview(typer.echo, info["samples"], batch=batch, model=model)
+        if export is not None:
+            _export_organize(proposal, export)
+    except organize.OrganizeError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    _print_organize(proposal)
+    _print_organize_metrics(proposal)
+    typer.echo(f"\n写入全部：sb wiki organize --apply {proposal['id']} --all")
+    typer.echo(f"驳回（不写入，范围内页面记为已维护）：sb wiki organize --dismiss {proposal['id']}")

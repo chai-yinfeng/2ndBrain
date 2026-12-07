@@ -248,7 +248,7 @@ def test_restore_failure_keeps_revision_pending(env, monkeypatch):
     lifecycle(conn, iid, False)
     conn.execute("UPDATE items SET original_text = 'new content' WHERE id = ?", (iid,))
     conn.commit()
-    monkeypatch.setattr(sync, "ingest_items", lambda ids, echo: IngestSummary(
+    monkeypatch.setattr(sync, "ingest_items", lambda ids, echo, **_: IngestSummary(
         failures=1, errors=["model unavailable"],
     ))
     result = apply()
@@ -379,8 +379,8 @@ def test_source_added_during_ingestion_keeps_shared_concept_visible(env, monkeyp
     original_ingest = sync.ingest_items
     added = []
 
-    def ingestion_with_concurrent_source(ids, echo):
-        summary = original_ingest(ids, echo)
+    def ingestion_with_concurrent_source(ids, echo, **options):
+        summary = original_ingest(ids, echo, **options)
         new_id = material(conn, "concurrent-source", read=False)
         added.append(new_id)
         # 模拟整理服务返回前另一请求回收旧来源、为共享页补入新的有效来源。

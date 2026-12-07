@@ -17,7 +17,11 @@ CONFIG_DIR = PROJECT_ROOT / "config"
 ENV_FILE = PROJECT_ROOT / ".env"
 
 DEFAULT_LLM_BACKEND = "deepseek"
-KNOWN_LLM_BACKENDS = ("deepseek", "fake")
+PLAN_LLM_BACKEND = "chatgpt"
+KNOWN_LLM_BACKENDS = ("deepseek", PLAN_LLM_BACKEND, "fake")
+# 旧设置键：`wiki_backend: chatgpt` 曾只让知识整理走 ChatGPT 套餐（ADR 0036）；ADR 0038 起所有 LLM
+# 路径共用一个后端，它作为 `llm.backend: chatgpt` 的兼容别名读取。
+LEGACY_PLAN_KEY = "wiki_backend"
 
 
 class ConfigError(Exception):
@@ -164,7 +168,16 @@ def load_settings() -> dict[str, Any]:
     """settings.example.yaml 为底，config/settings.yaml（若存在）深合并覆盖在上面。"""
     example = config_dir() / "settings.example.yaml"
     base = _read_mapping(example) if example.is_file() else {}
-    return deep_merge(base, user_settings())
+    user = user_settings()
+    explicit = (user.get("llm") or {}).get("backend") if isinstance(user.get("llm"), dict) else None
+    if (user.get(LEGACY_PLAN_KEY) == PLAN_LLM_BACKEND and explicit
+            and explicit != PLAN_LLM_BACKEND):
+        raise ConfigError(
+            f"settings.yaml 同时设置了 llm.backend: {explicit} 与 {LEGACY_PLAN_KEY}: "
+            f"{PLAN_LLM_BACKEND}；所有 LLM 路径现在共用一个后端（ADR 0038），"
+            f"请只保留其一（选 ChatGPT 套餐时写 llm.backend: {PLAN_LLM_BACKEND}）"
+        )
+    return deep_merge(base, user)
 
 
 SETTINGS_HEADER = (
@@ -181,13 +194,24 @@ def save_user_settings(data: dict[str, Any]) -> Path:
     return path
 
 
+def configured_llm_backend(settings: dict[str, Any] | None = None) -> str:
+    """设置中选定的 LLM 后端（不看环境变量）：旧键 wiki_backend: chatgpt（兼容别名）>
+    settings.llm.backend > 默认 deepseek。个人设置同时写了不同的 llm.backend 时
+    load_settings 已报错。"""
+    settings = settings or {}
+    if settings.get(LEGACY_PLAN_KEY) == PLAN_LLM_BACKEND:
+        return PLAN_LLM_BACKEND
+    llm = settings.get("llm") or {}
+    return llm.get("backend") or DEFAULT_LLM_BACKEND
+
+
 def llm_backend(settings: dict[str, Any] | None = None) -> str:
-    """当前 LLM 后端：SB_LLM_BACKEND > settings.llm.backend > 默认 deepseek。"""
+    """当前 LLM 后端，所有 LLM 路径共用（ADR 0038）：SB_LLM_BACKEND >
+    设置（见 configured_llm_backend）。"""
     env = os.environ.get("SB_LLM_BACKEND")
     if env:
         return env
-    llm = (settings or {}).get("llm") or {}
-    return llm.get("backend") or DEFAULT_LLM_BACKEND
+    return configured_llm_backend(settings)
 
 
 def sources_path() -> tuple[Path, bool]:
