@@ -301,7 +301,7 @@ def test_block_keeps_code_and_unrelated_links_and_reset_does_not_restore_old_mac
     assert human_relations(wiki.pages["a"]) == []
     assert human_relations(wiki.pages["b"]) == []
     edges = build_graph(wiki)["edges"]
-    assert edges == [{"source": "a", "target": "c"}]
+    assert edges == [{"source": "a", "target": "c", "kind": "link", "reasons": []}]
     a = wiki.pages["a"]
     assert _apply_update(wiki, a, PageUpdate(slug="a", action="add_links", links=["b"]), 42) is None
     wiki.save_page(a)

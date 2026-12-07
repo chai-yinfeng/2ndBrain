@@ -189,7 +189,9 @@ def set_relation(
     for page in (source, target):
         if (page.meta, page.body) != before[page.slug]:
             wiki.save_page(page)
-    wiki.rebuild_index()
+    from secondbrain.wiki.topics import rebuild_derived  # topics 依赖本模块
+
+    rebuild_derived(wiki)
     wiki.append_log(day, "relation", source.title, [f"{mode} {target.slug}：{reason}"])
     return {"source": source.slug, "target": target.slug, "mode": mode, "reason": reason}
 

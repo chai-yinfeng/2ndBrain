@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from secondbrain import db
 from secondbrain.wiki.store import Wiki
+from secondbrain.wiki.topics import rebuild_derived
 
 MATERIAL_KINDS = frozenset({"paper", "article", "video", "other"})
 _VIDEO_HOSTS = {"youtube.com", "youtu.be", "bilibili.com", "vimeo.com"}
@@ -102,6 +103,5 @@ def sync_material_kinds(wiki: Wiki, conn) -> list[str]:
             wiki.save_metadata(page)
         if metadata_changed or migrated != original:
             changed.append(page.slug)
-    wiki.reload_pages()
-    wiki.rebuild_index()
+    rebuild_derived(wiki)
     return changed
