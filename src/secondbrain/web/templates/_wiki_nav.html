@@ -1,5 +1,6 @@
-{% set graph_view = request.url.path == '/wiki/graph' %}
+{% set wiki_view = 'graph' if request.url.path == '/wiki/graph' else 'map' if request.url.path == '/wiki/map' else 'list' %}
 <nav class="subnav" aria-label="知识库视图">
-  <a href="/wiki"{% if not graph_view %} aria-current="page"{% endif %}>知识页面</a>
-  <a href="/wiki/graph{% if include_drafts %}?drafts=1{% endif %}"{% if graph_view %} aria-current="page"{% endif %}>关系图谱</a>
+  <a href="/wiki/map"{% if wiki_view == 'map' %} aria-current="page"{% endif %}>地图</a>
+  <a href="/wiki"{% if wiki_view == 'list' %} aria-current="page"{% endif %}>列表</a>
+  <a href="/wiki/graph{% if include_drafts %}?drafts=1{% endif %}"{% if wiki_view == 'graph' %} aria-current="page"{% endif %}>图谱</a>
 </nav>

@@ -10,17 +10,64 @@
 {% block content %}
 <article class="detail wiki-article" data-wiki-page="{{ page.slug }}">
   <nav class="wiki-breadcrumb" aria-label="面包屑"><a href="/wiki">知识库</a><span aria-hidden="true">/</span><a href="/wiki?kind={{ page_kind }}">{{ knowledge_kinds[page_kind] }}</a><span aria-hidden="true">/</span><span>{{ page.title }}</span></nav>
-  <header class="page-header"><div><h1>{{ page.title }}</h1><p class="meta">{{ knowledge_kinds[page_kind] }}{% if page.knowledge_status == "draft" %} · 草稿{% endif %}</p></div><div class="page-actions">{% if not page.meta.get('trashed') %}<a class="fb" href="/wiki/graph?focus={{ page.slug|urlencode }}{% if not page.is_visible %}&amp;drafts=1{% endif %}">在图谱中定位</a>{% endif %}<a class="fb" href="#rewrite">按语境重整</a></div></header>
+  <header class="page-header"><div><h1>{{ page.title }}</h1><p class="meta">{{ knowledge_kinds[page_kind] }}{% if page.knowledge_status == "draft" %} · 草稿{% endif %}</p>{% if page_topics %}<nav class="topic-crumbs meta" aria-label="所属主题">主题：{% for topic in page_topics %}<a href="/wiki/page/{{ topic.slug|urlencode }}">{{ topic.title }}</a>{% if not loop.last %}<span aria-hidden="true"> · </span>{% endif %}{% endfor %}</nav>{% endif %}</div><div class="page-actions">{% if not page.meta.get('trashed') %}<a class="fb" href="/wiki/graph?focus={{ page.slug|urlencode }}{% if not page.is_visible %}&amp;drafts=1{% endif %}">在图谱中定位</a>{% endif %}{% if page.type != "topic" %}<a class="fb" href="#rewrite">按语境重整</a>{% endif %}</div></header>
   {% if page.meta.get("trashed") %}<section class="panel" role="status"><p>此页已回收，不进入知识网络和自动整理。正文与原有链接保留。</p><form method="post" action="/wiki/manage"><input type="hidden" name="slugs" value="{{ page.slug }}"><button class="fb" name="action" value="restore" type="submit">恢复知识页</button></form></section>{% endif %}
   {% if page.meta.get("merged_into") %}<p class="refresh panel" role="status">此历史材料页已归并，正文与人工内容仍保留；正式知识网络使用 <a href="/item/{{ page.meta.merged_into }}">主材料</a>。</p>
   {% elif page.material_sync_status %}<p class="refresh panel" role="status">{{ {'withdrawn':'来源材料已回收，此自动材料页已从正式目录撤下；正文和个人内容仍保留。','unsupported':'没有有效来源，此机器内容保留待复核，不进入正式知识网络。','review':'部分来源已回收；共享知识保留，内容需要复核。'}.get(page.material_sync_status) }} <a href="/wiki/sync">查看知识变更</a></p>{% endif %}
   <div class="wiki-page-layout">
     <div class="wiki-reading-column">
+      {% if matrix is not none %}
+      <section class="panel topic-hub" aria-labelledby="topic-matrix-title">
+        <header class="topic-hub-head"><h2 id="topic-matrix-title">资料 × 概念</h2><a class="fb small" href="/wiki/graph?topic={{ page.slug|urlencode }}">在图谱中查看该主题</a></header>
+        {% if matrix.rows and matrix.columns %}
+        <p class="help">实心格表示两页之间有页面链接；选择单元格查看关联理由。</p>
+        <div class="matrix-scroll" tabindex="0" role="region" aria-label="资料 × 概念矩阵（可横向滚动）">
+          <table class="topic-matrix" data-topic-matrix>
+            <caption class="sr-only">{{ page.title }}：{{ matrix.rows|length }} 份资料 × {{ matrix.columns|length }} 个概念或实体</caption>
+            <thead><tr><th scope="col" class="matrix-corner">资料</th>{% for column in matrix.columns %}<th scope="col" title="{{ column.title }}（{{ column.count }} 份资料）"><a href="{{ column.url }}"><span>{{ column.title }}</span></a></th>{% endfor %}</tr></thead>
+            <tbody>{% for row in matrix.rows %}{% set cells = matrix.cells.get(row.slug, {}) %}<tr><th scope="row" title="{{ row.title }}"><a href="{{ row.url }}">{{ row.title }}</a></th>{% for column in matrix.columns %}{% set cell = cells.get(column.slug) %}<td>{% if cell %}<button type="button" class="matrix-cell" aria-pressed="false" aria-label="{{ row.title }} × {{ column.title }}" data-reason="{{ row.title }} × {{ column.title }}：{% for reason in cell.reasons %}{{ reason.text }}（来自《{{ reason.from_title }}》）{% if not loop.last %}；{% endif %}{% else %}有页面链接，未记录理由。{% endfor %}"><span aria-hidden="true">●</span></button>{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+          </table>
+        </div>
+        <p class="matrix-reason meta" data-matrix-reason aria-live="polite">选择实心格查看关联理由。</p>
+        {% else %}
+        <p class="empty">该主题下还没有资料与概念或实体之间的页面链接，暂无矩阵。</p>
+        {% endif %}
+      </section>
+      <section class="panel" aria-labelledby="topic-pending-title">
+        <h2 id="topic-pending-title">待读</h2>
+        {% if pending %}<p class="help">阅读列表中提到本主题知识的未读材料（按名称字面匹配，不调用模型）。</p>
+        <ul class="wiki-link-list">{% for entry in pending %}<li>{{ material_title(entry.links, entry.row.title) }}<span class="meta">相关知识：{% for item in entry.related.pages %}{{ item.title }}{% if not loop.last %}、{% endif %}{% endfor %}</span></li>{% endfor %}</ul>
+        {% else %}<p class="empty">阅读列表中没有与本主题相关的未读材料。</p>{% endif %}
+      </section>
+      <script src="{{ static_asset('wiki_atlas.js') }}" defer></script>
+      {% endif %}
       <section class="wiki-body panel wiki-prose">{{ body_html | safe }}</section>
-      {% include "_wiki_rewrite.html" %}
+      {% if page.type != "topic" %}{% include "_wiki_rewrite.html" %}{% endif %}
+      {% if not page.meta.get('trashed') %}
+      <section id="local-graph" class="panel local-graph" aria-labelledby="local-graph-title">
+        <header class="local-graph-head">
+          <h2 id="local-graph-title">局部图</h2>
+          <div class="local-graph-actions">
+            <div class="local-graph-depth" role="group" aria-label="邻域范围"><button class="fb small" type="button" data-depth="1" aria-pressed="true">1 跳</button><button class="fb small" type="button" data-depth="2" aria-pressed="false">2 跳</button></div>
+            <a class="fb small" href="/wiki/graph?focus={{ page.slug|urlencode }}{% if not page.is_visible %}&amp;drafts=1{% endif %}">在全库星图中定位</a>
+          </div>
+        </header>
+        <div class="local-graph-stage">
+          <div class="local-graph-canvas" data-local-graph data-slug="{{ page.slug }}" data-src="/wiki/graph.json?drafts={{ 'false' if page.is_visible else 'true' }}" role="img" aria-label="{{ page.title }} 的局部关系图；相连页面的文字列表见下方「相连页面」"></div>
+          <div class="local-graph-zoom" role="group" aria-label="局部图缩放"><button class="fb small" type="button" data-zoom="in" aria-label="放大">+</button><button class="fb small" type="button" data-zoom="fit" aria-label="适应视图">⤢</button><button class="fb small" type="button" data-zoom="out" aria-label="缩小">−</button></div>
+          <div class="local-graph-tip" hidden></div>
+        </div>
+        <p class="local-graph-reason meta" data-local-reason aria-live="polite">正在读取知识网络…</p>
+        <p class="local-graph-legend meta"><span><i class="local-edge-sample"></i>页面链接</span><span><i class="local-edge-sample reasoned"></i>有关联理由</span><span><i class="local-edge-sample topic"></i>主题归属</span><span>悬停或点击连线查看理由，点击节点打开页面</span></p>
+      </section>
+      <script src="{{ static_asset('cytoscape.min.js') }}" defer></script>
+      <script src="{{ static_asset('wiki_local_graph.js') }}" defer></script>
+      {% endif %}
       <section class="page-connections panel">
-        <h2>页面链接</h2><p class="help">以下关系从 Markdown 派生，仅表示页面链接；依据与机器推断请阅读正文。</p>
-        <div class="wiki-connection-columns"><div><h3>关联页面</h3><ul class="wiki-link-list">{% for target in connections.outgoing %}<li><a href="/wiki/page/{{ target.slug }}">{{ target.title }}</a><span class="tag">{{ knowledge_kinds.get(target.kind, target.kind) }}</span></li>{% else %}<li class="empty">暂无指向其他知识页的链接。</li>{% endfor %}</ul></div><div><h3>反向链接</h3><ul class="wiki-link-list">{% for source in connections.backlinks %}<li><a href="/wiki/page/{{ source.slug }}">{{ source.title }}</a><span class="tag">{{ knowledge_kinds.get(source.kind, source.kind) }}</span></li>{% else %}<li class="empty">尚无其他知识页链接到这里。</li>{% endfor %}</ul></div></div>
+        <h2>相连页面</h2><p class="help">按对方类别分组；理由来自页面的「关联依据」与「机器关联」段落。</p>
+        {% for group in grouped_connections %}<h3>{{ group.title }}（{{ group["items"]|length }}）</h3>
+        <ul class="wiki-link-list connection-list">{% for item in group["items"] %}<li><div><a href="/wiki/page/{{ item.slug }}">{{ item.title }}</a>{% if group.group == 'material' %}<span class="tag">{{ knowledge_kinds.get(item.kind, item.kind) }}</span>{% endif %}<span class="meta">{{ item.direction }}</span></div>{% if item.reasons %}<ul class="connection-reasons">{% for reason in item.reasons %}<li class="meta">{{ reason.text }}<span class="reason-source">（来自《{{ reason.from_title }}》）</span></li>{% endfor %}</ul>{% endif %}</li>{% endfor %}</ul>
+        {% else %}<p class="empty">暂无相连页面。</p>{% endfor %}
         {% if connections.missing %}<p class="missing">缺失目标：{{ connections.missing|join("、") }}</p>{% endif %}
         {% if connections.ambiguous %}<p class="ambiguous">同名歧义（请使用完整路径）：{{ connections.ambiguous|join("、") }}</p>{% endif %}
       </section>
@@ -39,7 +86,7 @@
       </section>
     </div>
     <aside class="wiki-page-sidebar">
-      <section class="panel"><h2>分类</h2><form method="post" action="/wiki/category" class="add-form"><input type="hidden" name="slug" value="{{ page.slug }}"><label class="sr-only" for="page-kind">知识类别</label><select id="page-kind" name="kind">{% for key, label in knowledge_kinds.items() %}<option value="{{ key }}" {% if key == page_kind %}selected{% endif %}>{{ label }}</option>{% endfor %}</select><button class="fb small" type="submit">保存类别</button><p class="help">只改分类，不移动文件或重写正文。</p></form></section>
+      {% if page.type != "topic" %}<section class="panel"><h2>分类</h2><form method="post" action="/wiki/category" class="add-form"><input type="hidden" name="slug" value="{{ page.slug }}"><label class="sr-only" for="page-kind">知识类别</label><select id="page-kind" name="kind">{% for key, label in selectable_kinds.items() %}<option value="{{ key }}" {% if key == page_kind %}selected{% endif %}>{{ label }}</option>{% endfor %}</select><button class="fb small" type="submit">保存类别</button><p class="help">只改分类，不移动文件或重写正文。</p></form></section>{% endif %}
       <section class="panel"><h2>来源材料</h2>{% if source_links %}<ul class="wiki-link-list">{% for source in source_links %}<li>{{ material_title(source.links, source.title) }}</li>{% endfor %}</ul>{% else %}<p class="empty">未记录来源材料。</p>{% endif %}</section>
       <details class="panel"><summary>高级页面信息</summary><dl class="wiki-facts"><dt>路径</dt><dd class="wiki-stable-path">{{ page.slug }}</dd><dt>别名</dt><dd>{{ page.aliases|join("、") or "暂无别名" }}</dd></dl></details>
       {% if not page.meta.get('trashed') %}<form method="post" action="/wiki/manage"><input type="hidden" name="slugs" value="{{ page.slug }}"><button class="fb" name="action" value="trash" type="submit">回收知识页…</button></form>{% endif %}

@@ -41,8 +41,8 @@ def test_shared_concept_connects_blog_and_paper(wiki):
 
     graph = build_graph(wiki)
     assert graph["edges"] == [
-        {"source": "kv-cache", "target": "material-1"},
-        {"source": "kv-cache", "target": "paged-attention"},
+        {"source": "kv-cache", "target": "material-1", "kind": "link", "reasons": []},
+        {"source": "kv-cache", "target": "paged-attention", "kind": "link", "reasons": []},
     ]
     nodes = {node["id"]: node for node in graph["nodes"]}
     assert nodes["kv-cache"]["aliases"] == ["KV cache", "KV 缓存"]
@@ -220,7 +220,9 @@ def test_reindex_rebuilds_add_remove_delete_and_isolates_without_rewriting(wiki)
     # 外部编辑仅操作 Markdown；重建不可覆盖个人段落或复习状态。
     first.path.write_bytes(before + "\n[[第二篇]]\n".encode())
     wiki.reindex()
-    assert build_graph(wiki)["edges"] == [{"source": "first", "target": "second"}]
+    assert build_graph(wiki)["edges"] == [
+        {"source": "first", "target": "second", "kind": "link", "reasons": []}
+    ]
     backlinks = page_connections(wiki, wiki.find("second"))["backlinks"]
     assert [page.slug for page in backlinks] == ["first"]
     assert wiki.find("first").meta == metadata

@@ -6,6 +6,9 @@
   --warn: #8d4a1c; --success: #376845; --danger: #983e35; --ring: #467eb9;
   --graph-concept: #7752a7; --graph-material: #32658e;
   --graph-entity: #986023; --graph-paper: #31745a; --graph-edge: #bec6d0;
+  --graph-topic: #a3405f;
+  --topic-1: #3b6fb6; --topic-2: #b8542a; --topic-3: #2f7f55; --topic-4: #a3398a;
+  --topic-5: #6e55b8; --topic-6: #7d6f12; --topic-7: #1d7c80; --topic-8: #b23a48;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   font-size: 14px;
 }
@@ -17,6 +20,9 @@
   --warn: #edc181; --success: #9cc8a5; --danger: #f0a39a; --ring: #91baf0;
   --graph-concept: #c1abea; --graph-material: #8db5d5;
   --graph-entity: #e2b879; --graph-paper: #91c5ac; --graph-edge: #5f6974;
+  --graph-topic: #ef9db6;
+  --topic-1: #8fb6ec; --topic-2: #f0a074; --topic-3: #84cfa3; --topic-4: #e79bd2;
+  --topic-5: #b9a4f0; --topic-6: #d6c66a; --topic-7: #79d3d4; --topic-8: #f08f9b;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
@@ -27,6 +33,9 @@
     --warn: #edc181; --success: #9cc8a5; --danger: #f0a39a; --ring: #91baf0;
     --graph-concept: #c1abea; --graph-material: #8db5d5;
     --graph-entity: #e2b879; --graph-paper: #91c5ac; --graph-edge: #5f6974;
+    --graph-topic: #ef9db6;
+    --topic-1: #8fb6ec; --topic-2: #f0a074; --topic-3: #84cfa3; --topic-4: #e79bd2;
+    --topic-5: #b9a4f0; --topic-6: #d6c66a; --topic-7: #79d3d4; --topic-8: #f08f9b;
   }
 }
 * { box-sizing: border-box; }

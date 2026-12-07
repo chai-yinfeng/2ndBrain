@@ -53,8 +53,6 @@ main:has(.wiki-article) { max-width: 1600px; }
 .graph-filters legend { float: left; padding: 0; margin-right: 12px; color: var(--muted); }
 .graph-filters label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .graph-filters input { accent-color: var(--accent); }
-.graph-label-control { margin-left: auto; color: var(--muted); }
-.graph-label-control select { padding: 3px 6px; font-size: 12px; }
 .graph-workspace .network-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 0; }
 .graph-stage { min-width: 0; }
 .graph-statusbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
@@ -63,26 +61,48 @@ main:has(.wiki-article) { max-width: 1600px; }
   overflow: hidden; text-overflow: ellipsis; }
 .graph-statusbar .meta { font-size: 11px; }
 .graph-canvas-wrap { position: relative; }
-.graph-workspace #graph {
-  border: 0; border-radius: 0; height: 62vh; min-height: 430px; max-height: 820px;
-  background-color: var(--bg);
-  background-image:
-    radial-gradient(ellipse at 22% 22%, color-mix(in srgb, var(--graph-concept) 13%, transparent), transparent 62%),
-    radial-gradient(ellipse at 78% 75%, color-mix(in srgb, var(--graph-material) 11%, transparent), transparent 63%),
-    linear-gradient(150deg, var(--surface), var(--bg));
+/* 全库星图：无论站点亮暗主题，舞台都是深色夜空；颜色只在这里定义，画布脚本从变量读取。 */
+.graph-sky {
+  --sky-bg: #04060d; --sky-fg: #dfe5f4; --sky-muted: #8e9ab3; --sky-line: rgba(140, 162, 214, .16);
+  --sky-label: #d3dcf2; --sky-edge: #8fa6dc; --sky-neutral: #aab4c8;
+  --sky-topic: #ffe1a6; --sky-concept: #a98dff; --sky-entity: #ffb36e;
+  --sky-paper: #5fe3bb; --sky-material: #6fb4ff;
+  --sky-topic-1: #6fa8ff; --sky-topic-2: #ff9b5e; --sky-topic-3: #5fe0a0; --sky-topic-4: #ff70b8;
+  --sky-topic-5: #b58fff; --sky-topic-6: #ffd862; --sky-topic-7: #4fd9e3; --sky-topic-8: #ff6b6b;
+  background: radial-gradient(ellipse at 50% 40%, #0d1430, var(--sky-bg) 72%);
+  color: var(--sky-fg);
 }
-.graph-zoom { position: absolute; bottom: 14px; left: 14px; display: flex; gap: 1px; align-items: center; border: 1px solid var(--border); border-radius: 7px; padding: 3px; background: var(--card); }
-.graph-zoom .fb { border: 0; padding: 3px 10px; font-size: 17px; }
-.graph-zoom output { min-width: 44px; text-align: center; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-#graph-filter-empty { position: absolute; top: 36%; left: 8%; right: 8%; padding: 22px; text-align: center; border: 1px solid var(--border); border-radius: 10px; background: var(--card); font-size: 13px; }
+.graph-sky .graph-statusbar { border-bottom-color: var(--sky-line); }
+.graph-sky .graph-statusbar p, .graph-sky .graph-statusbar .meta { color: var(--sky-muted); }
+.graph-workspace #graph {
+  position: relative; border: 0; border-radius: 0; height: 64vh; min-height: 430px; max-height: 860px;
+  background: var(--sky-bg); overflow: hidden;
+}
+.graph-sky-canvas { display: block; touch-action: none; cursor: grab; }
+.graph-sky-canvas.dragging { cursor: grabbing; }
+/* WebGL / 三维渲染原型：渲染画布在下，2D 叠加层（标签、光环、交互）在上。 */
+.graph-sky-gl, .graph-sky-3d { position: absolute; left: 0; top: 0; display: block; pointer-events: none; }
+.graph-sky-3d { right: 0; bottom: 0; pointer-events: auto; cursor: grab; touch-action: none; }
+.graph-sky-canvas.graph-sky-overlay { position: relative; z-index: 1; }
+.graph-sky-canvas.graph-sky-passive { pointer-events: none; }
+.graph-zoom { position: absolute; bottom: 14px; left: 14px; display: flex; gap: 1px; align-items: center; border: 1px solid var(--sky-line); border-radius: 8px; padding: 3px; background: rgba(10, 14, 30, .72); backdrop-filter: blur(6px); }
+.graph-zoom .fb { border: 0; padding: 3px 10px; font-size: 17px; color: var(--sky-fg); background: transparent; }
+.graph-zoom .fb:hover { background: rgba(160, 180, 255, .12); }
+.graph-zoom output { min-width: 44px; text-align: center; font-size: 11px; color: var(--sky-muted); font-variant-numeric: tabular-nums; }
+#graph-filter-empty { position: absolute; top: 36%; left: 8%; right: 8%; padding: 22px; text-align: center; border: 1px solid var(--sky-line); border-radius: 10px; background: rgba(10, 14, 30, .85); color: var(--sky-fg); font-size: 13px; }
 .graph-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 14px; border-top: 1px solid var(--border); padding: 10px 14px; font-size: 11px; color: var(--muted); }
-.graph-legend > span { display: inline-flex; align-items: center; gap: 5px; }
+.graph-sky .graph-legend { border-top-color: var(--sky-line); color: var(--sky-muted); }
+.graph-legend > span:not(.legend-group), .graph-legend .legend-group > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.graph-legend .legend-group { display: contents; }
 .graph-legend .meta { font-size: 11px; }
-.graph-dot { width: 8px; height: 8px; display: inline-block; border-radius: 50%; }
-.graph-dot.concept { background: var(--graph-concept); }
-.graph-dot.material { background: var(--graph-material); border-radius: 2px; }
-.graph-dot.paper { background: var(--graph-paper); border-radius: 2px; }
-.graph-dot.entity { background: var(--graph-entity); transform: rotate(45deg); border-radius: 0; }
+.graph-dot { width: 8px; height: 8px; display: inline-block; border-radius: 50%; color: var(--sky-neutral); background: currentColor; box-shadow: 0 0 6px 1px currentColor; }
+.graph-dot.concept { color: var(--sky-concept); }
+.graph-dot.material { color: var(--sky-material); }
+.graph-dot.paper { color: var(--sky-paper); }
+.graph-dot.entity { color: var(--sky-entity); }
+.graph-dot.topic { color: var(--sky-topic); width: 10px; height: 10px; }
+.graph-edge-sample { width: 18px; display: inline-block; vertical-align: middle; border-top: 1px solid rgba(143, 166, 220, .7); }
+.graph-edge-sample.topic { border-top-color: rgba(143, 166, 220, .32); }
 .graph-workspace .network-sidebar { border-left: 1px solid var(--border); padding: 16px; overflow-y: auto; max-height: calc(62vh + 115px); background: var(--card); }
 .graph-locator { border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 18px; }
 .graph-locator .help { margin: 4px 0 8px; }
@@ -103,6 +123,7 @@ main:has(.wiki-article) { max-width: 1600px; }
 .graph-workspace .network-sidebar .neighbor:hover { background: var(--surface); }
 .neighbor .neighbor-title { display: block; font-size: 12px; font-weight: 500; }
 .neighbor .neighbor-kind { display: block; font-size: 10px; color: var(--muted); margin-top: 3px; }
+.neighbor .neighbor-reason { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; white-space: normal; }
 .graph-workspace .fb[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }
 .graph-workspace [hidden], .wiki-article [hidden] { display: none !important; }
 .graph-workspace .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -121,8 +142,91 @@ main:has(.wiki-article) { max-width: 1600px; }
   .graph-workspace .graph-toolbar { align-items: stretch; padding: 12px; }
   .graph-search { max-width: none; flex-basis: 100%; }
   .graph-workspace .graph-filters { padding: 10px 12px; gap: 8px 14px; }
-  .graph-label-control { margin-left: 0; }
-  .graph-workspace #graph { height: 52vh; min-height: 340px; }
+  .graph-workspace #graph { height: 56vh; min-height: 340px; }
   .graph-workspace .network-sidebar { border-left: 0; border-top: 1px solid var(--border); max-height: none; padding: 16px; }
   .graph-workspace #node-picker { min-height: 115px; }
+}
+
+/* 知识地图、主题 hub 与相连页面（ADR 0033「显示」）。 */
+.atlas { display: grid; gap: 14px; }
+.atlas [hidden] { display: none !important; }
+.atlas .atlas-topic { margin: 0; scroll-margin-top: 16px; }
+.atlas-topic-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 16px; margin-bottom: 12px; }
+.atlas-topic-head > div { min-width: 0; flex: 1 1 280px; }
+.atlas-topic-head h2 { margin: 0 0 4px; font-size: 17px; }
+.atlas-topic-head p { margin: 0; }
+.atlas-counts { white-space: nowrap; }
+.atlas-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; }
+.atlas-columns h3 { font-size: 12px; color: var(--muted); font-weight: 500; margin: 0 0 4px; }
+.atlas-list { list-style: none; padding: 0; margin: 0; }
+.atlas-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; font-size: 13px; }
+.atlas-list li:last-child { border-bottom: 0; }
+.atlas-list li > a { min-width: 0; }
+.atlas-list li .meta { margin-left: auto; font-size: 11px; white-space: nowrap; }
+.atlas-list li.shared > a { font-weight: 600; }
+.atlas-list li.shared { box-shadow: inset 2px 0 0 var(--accent); padding-left: 8px; }
+.atlas-list li.empty { display: block; padding: 8px 0; text-align: left; }
+.atlas-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); column-gap: 24px; }
+.atlas-grid li:last-child { border-bottom: 1px solid var(--border); }
+.atlas-neighbors { margin: 12px 0 0; }
+.atlas-inline-heading { font-size: 15px; }
+.topic-crumbs { margin: 4px 0 0; display: flex; flex-wrap: wrap; gap: 0 4px; }
+.topic-hub-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; margin-bottom: 4px; }
+.wiki-article .topic-hub-head h2 { margin: 0; }
+.matrix-scroll { overflow: auto; max-width: 100%; max-height: 70vh; border: 1px solid var(--border); border-radius: 7px; margin-top: 10px; }
+.matrix-scroll:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.topic-matrix { width: auto; border-collapse: separate; border-spacing: 0; }
+.topic-matrix th, .topic-matrix td { padding: 4px; border-bottom: 1px solid var(--border); }
+.topic-matrix thead th { position: sticky; top: 0; z-index: 2; vertical-align: bottom; height: 132px; background: var(--surface); }
+.topic-matrix thead th:not(.matrix-corner) { width: 34px; min-width: 34px; max-width: 34px; }
+.topic-matrix thead th a { display: block; writing-mode: vertical-rl; max-height: 124px; margin: 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 500; }
+.topic-matrix tbody th { position: sticky; left: 0; z-index: 1; background: var(--card); max-width: 220px; min-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.topic-matrix tbody th a { color: var(--fg); }
+.topic-matrix .matrix-corner { position: sticky; left: 0; top: 0; z-index: 3; text-align: left; }
+.topic-matrix td { text-align: center; }
+.matrix-cell { width: 26px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 5px; background: none; color: var(--accent); font-size: 12px; cursor: pointer; }
+.matrix-cell:hover, .matrix-cell[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); }
+.matrix-reason { min-height: 1.6em; margin: 10px 0 0; }
+.connection-list > li { display: block; }
+.connection-list > li > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.connection-reasons { list-style: none; padding: 0 0 0 12px; margin: 4px 0 0; border-left: 2px solid var(--border); }
+.connection-reasons li { margin: 2px 0; }
+.reason-source { opacity: .85; }
+.page-connections h3 { font-size: 13px; margin: 16px 0 0; }
+.legend-group { display: contents; }
+.legend-group > span { display: inline-flex; align-items: center; gap: 5px; }
+.graph-workspace .graph-filters { flex-wrap: wrap; }
+.graph-topic-control, .graph-color-control { color: var(--muted); }
+.graph-topic-control select { padding: 3px 6px; font-size: 12px; max-width: 220px; }
+@media (max-width: 760px) {
+  .atlas-columns { grid-template-columns: minmax(0, 1fr); }
+  .atlas-counts { white-space: normal; }
+  .topic-matrix tbody th { min-width: 110px; max-width: 150px; }
+}
+
+/* 页面局部图（wiki_local_graph.js）：跟随站点亮暗主题。 */
+.local-graph-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+.wiki-article .local-graph-head h2 { margin: 0; }
+.local-graph-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.local-graph-depth { display: inline-flex; }
+.local-graph-depth .fb { border-radius: 0; }
+.local-graph-depth .fb:first-child { border-radius: 6px 0 0 6px; }
+.local-graph-depth .fb:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.local-graph-depth .fb[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); position: relative; }
+.local-graph-stage { position: relative; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+  background: radial-gradient(ellipse at 50% 45%, color-mix(in srgb, var(--accent) 7%, var(--card)), var(--card) 70%); }
+.local-graph-canvas { height: 380px; }
+.local-graph.is-empty .local-graph-stage { display: none; }
+.local-graph-zoom { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 4px; }
+.local-graph-zoom .fb { min-width: 30px; background: var(--card); }
+.local-graph-tip { position: absolute; z-index: 3; max-width: 260px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--card); box-shadow: 0 4px 14px rgba(0, 0, 0, .14); font-size: 12px; line-height: 1.5; pointer-events: none; overflow-wrap: anywhere; }
+.local-graph-reason { min-height: 1.6em; margin: 10px 0 0; overflow-wrap: anywhere; }
+.local-graph-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 0; font-size: 11px; }
+.local-graph-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.local-edge-sample { width: 18px; display: inline-block; border-top: 1.5px solid var(--graph-edge); }
+.local-edge-sample.reasoned { border-top: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); }
+.local-edge-sample.topic { border-top-style: dashed; }
+@media (max-width: 760px) {
+  .local-graph-canvas { height: 320px; }
 }
